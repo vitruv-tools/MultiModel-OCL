@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -7,6 +7,7 @@
  *
  * SPDX-License-Identifier: EPL-2.0
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.lsp;
 
 import java.io.PrintStream;
@@ -15,7 +16,7 @@ import org.eclipse.lsp4j.launch.LSPLauncher;
 import org.eclipse.lsp4j.services.LanguageClient;
 
 /**
- * Entry point for the MultiModel-OCL Language Server.
+ * Entry point for the MultiModelOCL Language Server.
  *
  * <p>Communicates over stdio (stdin/stdout). The VS Code extension spawns this process and connects
  * via the LSP JSON-RPC protocol.
@@ -26,17 +27,23 @@ import org.eclipse.lsp4j.services.LanguageClient;
  */
 public class LspMain {
 
+  /**
+   * Starts the language server on stdio.
+   *
+   * @param args unused
+   * @throws Exception if the server fails to start or the connection is interrupted
+   */
+  @SuppressWarnings("java:S106")
   public static void main(String[] args) throws Exception {
     // Capture the real stdout before anything else touches it.
-    PrintStream lspOut = System.out;
+    PrintStream lspOut = System.out; // NOSONAR: required for LSP stdio protocol
 
     // Redirect casual prints to stderr so the LSP stream stays clean.
-    System.setOut(System.err);
+    System.setOut(System.err); // NOSONAR: intentional stdout→stderr redirect for LSP
 
     OCLLanguageServer server = new OCLLanguageServer();
 
-    Launcher<LanguageClient> launcher =
-        LSPLauncher.createServerLauncher(server, System.in, lspOut);
+    Launcher<LanguageClient> launcher = LSPLauncher.createServerLauncher(server, System.in, lspOut);
 
     server.connect(launcher.getRemoteProxy());
 

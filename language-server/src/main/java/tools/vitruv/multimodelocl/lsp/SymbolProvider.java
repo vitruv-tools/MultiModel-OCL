@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -7,6 +7,7 @@
  *
  * SPDX-License-Identifier: EPL-2.0
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.lsp;
 
 import java.util.ArrayList;
@@ -19,7 +20,7 @@ import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.SymbolInformation;
 import org.eclipse.lsp4j.SymbolKind;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
-import tools.vitruv.multimodelocl.OCLParser;
+import tools.vitruv.multimodelocl.MultiModelOCLParser;
 
 /**
  * Produces document symbols (outline view) from a parsed OCL# document.
@@ -36,13 +37,15 @@ public class SymbolProvider {
    * @return list of top-level symbols (each may have children); empty if nothing is parsed
    */
   public List<Either<SymbolInformation, DocumentSymbol>> getSymbols(DocumentAnalysis analysis) {
-    if (analysis == null || analysis.getTree() == null) return List.of();
+    if (analysis == null || analysis.getTree() == null) {
+      return List.of();
+    }
 
-    OCLParser.ContextDeclCSContext root = analysis.getTree();
+    MultiModelOCLParser.ContextDeclCSContext root = analysis.getTree();
     List<Either<SymbolInformation, DocumentSymbol>> result = new ArrayList<>();
 
     // Use the typed ANTLR accessor — avoids manually walking mixed child lists
-    for (OCLParser.ClassifierContextCSContext ctx : root.classifierContextCS()) {
+    for (MultiModelOCLParser.ClassifierContextCSContext ctx : root.classifierContextCS()) {
       result.add(Either.forRight(buildContextSymbol(ctx)));
     }
 
@@ -51,9 +54,12 @@ public class SymbolProvider {
 
   // ---------------------------------------------------------------------------
 
-  private static DocumentSymbol buildContextSymbol(OCLParser.ClassifierContextCSContext ctx) {
+  private static DocumentSymbol buildContextSymbol(
+      MultiModelOCLParser.ClassifierContextCSContext ctx) {
     String name;
-    if (ctx.metamodel != null && ctx.className != null) {
+    if (ctx.contextTypeListCS() != null) {
+      name = contextListName(ctx.contextTypeListCS()); // context {A, B} (#34)
+    } else if (ctx.metamodel != null && ctx.className != null) {
       name = ctx.metamodel.getText() + "::" + ctx.className.getText();
     } else if (ctx.contextName != null) {
       name = ctx.contextName.getText();
@@ -67,12 +73,18 @@ public class SymbolProvider {
     // produce a fullRange that doesn't contain selectionRange (LSP clients reject that).
     Range full = union(ruleRange(ctx), selection);
 
-    DocumentSymbol symbol = new DocumentSymbol(name, SymbolKind.Class, full, selection);
+    final DocumentSymbol symbol = new DocumentSymbol(name, SymbolKind.Class, full, selection);
 
-    // Use typed accessor for invCS children
+    // Use typed accessors for invCS/preCS/postCS children
     List<DocumentSymbol> children = new ArrayList<>();
-    for (OCLParser.InvCSContext inv : ctx.invCS()) {
-      children.add(buildInvSymbol(inv));
+    for (MultiModelOCLParser.InvCSContext inv : ctx.invCS()) {
+      children.add(buildNamedConstraintSymbol(inv, inv.ID()));
+    }
+    for (MultiModelOCLParser.PreCSContext pre : ctx.preCS()) {
+      children.add(buildNamedConstraintSymbol(pre, pre.ID()));
+    }
+    for (MultiModelOCLParser.PostCSContext post : ctx.postCS()) {
+      children.add(buildNamedConstraintSymbol(post, post.ID()));
     }
     if (!children.isEmpty()) {
       symbol.setChildren(children);
@@ -81,9 +93,11 @@ public class SymbolProvider {
     return symbol;
   }
 
-  private static DocumentSymbol buildInvSymbol(OCLParser.InvCSContext ctx) {
-    String name  = ctx.ID() != null ? ctx.ID().getText() : "<anonymous>";
-    Range  range = ruleRange(ctx);
+  /** Builds a {@link SymbolKind#Property} child for an inv/pre/post block. */
+  private static DocumentSymbol buildNamedConstraintSymbol(
+      ParserRuleContext ctx, org.antlr.v4.runtime.tree.TerminalNode nameToken) {
+    String name = nameToken != null ? nameToken.getText() : "<anonymous>";
+    Range range = ruleRange(ctx);
     return new DocumentSymbol(name, SymbolKind.Property, range, range);
   }
 
@@ -93,34 +107,49 @@ public class SymbolProvider {
 
   private static Range ruleRange(ParserRuleContext ctx) {
     Token start = ctx.getStart();
-    Token stop  = ctx.getStop();
-    if (start == null) return zero();
+    Token stop = ctx.getStop();
+    if (start == null) {
+      return zero();
+    }
     int startLine = Math.max(0, start.getLine() - 1);
     int startChar = Math.max(0, start.getCharPositionInLine());
-    int stopLine  = stop != null ? Math.max(0, stop.getLine() - 1) : startLine;
-    int stopChar  = stop != null
-        ? Math.max(0, stop.getCharPositionInLine() + stop.getText().length())
-        : startChar;
+    int stopLine = stop != null ? Math.max(0, stop.getLine() - 1) : startLine;
+    int stopChar =
+        stop != null
+            ? Math.max(0, stop.getCharPositionInLine() + stop.getText().length())
+            : startChar;
     return new Range(new Position(startLine, startChar), new Position(stopLine, stopChar));
   }
 
   /** Selection range highlights just the class/context name token(s). */
-  private static Range nameSelectionRange(OCLParser.ClassifierContextCSContext ctx) {
+  private static Range nameSelectionRange(MultiModelOCLParser.ClassifierContextCSContext ctx) {
+    if (ctx.contextTypeListCS() != null) {
+      return ruleRange(ctx.contextTypeListCS());
+    }
     if (ctx.metamodel != null && ctx.className != null) {
       int startLine = Math.max(0, ctx.metamodel.getLine() - 1);
       int startChar = Math.max(0, ctx.metamodel.getCharPositionInLine());
-      int stopLine  = Math.max(0, ctx.className.getLine() - 1);
-      int stopChar  = Math.max(0, ctx.className.getCharPositionInLine()
-                                 + ctx.className.getText().length());
+      int stopLine = Math.max(0, ctx.className.getLine() - 1);
+      int stopChar =
+          Math.max(0, ctx.className.getCharPositionInLine() + ctx.className.getText().length());
       return new Range(new Position(startLine, startChar), new Position(stopLine, stopChar));
     }
     if (ctx.contextName != null) {
       Token t = ctx.contextName;
       int line = Math.max(0, t.getLine() - 1);
-      int col  = Math.max(0, t.getCharPositionInLine());
+      int col = Math.max(0, t.getCharPositionInLine());
       return new Range(new Position(line, col), new Position(line, col + t.getText().length()));
     }
     return ruleRange(ctx);
+  }
+
+  /** A context list as written, normalized: {@code {mm::A, mm::B}}. */
+  private static String contextListName(MultiModelOCLParser.ContextTypeListCSContext list) {
+    StringBuilder name = new StringBuilder("{");
+    for (MultiModelOCLParser.ContextTypeCSContext type : list.types) {
+      name.append(name.length() > 1 ? ", " : "").append(type.getText());
+    }
+    return name.append('}').toString();
   }
 
   private static Range zero() {

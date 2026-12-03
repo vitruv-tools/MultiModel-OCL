@@ -1,0 +1,499 @@
+# Typing of @pre, oclIsNew(), result, the pre/post context rules and metamodel operations.
+# Each case: "### name", a complete document, then "=> " lines: the type recorded for every
+# constraint body ("inv|pre|post <line> <type>"), every node with a recorded type
+# ("node <rule> <line>:<column> <type>") and every diagnostic. Recorded from the type checker
+# (rewrite with -Dsnapshot.update=true); change expectations only for intended behaviour changes.
+
+### atPreInPost
+context family::Member::rename(n : String)
+  post: self.firstName@pre != self.firstName or true
+=> post 2 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node postCS 2:2 Boolean
+=> node specificationCS 2:8 Boolean
+=> node infixedExpCS 2:8 Boolean
+=> node infixedExpCS 2:8 Boolean
+=> node prefixedExpCS 2:8 ?String?
+=> node selfExpCS 2:8 family::Member
+=> node navigationTargetCS 2:13 ?String?
+=> node navigationChainCS 2:22 ?String?
+=> node prefixedExpCS 2:30 ?String?
+=> node selfExpCS 2:30 family::Member
+=> node navigationTargetCS 2:35 ?String?
+=> node prefixedExpCS 2:48 Boolean
+=> node literalExpCS 2:48 Boolean
+
+### atPreInPostComparison
+context family::Member::rename(n : String)
+  post: self.firstName@pre == n
+=> post 2 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node postCS 2:2 Boolean
+=> node specificationCS 2:8 Boolean
+=> node infixedExpCS 2:8 Boolean
+=> node prefixedExpCS 2:8 ?String?
+=> node selfExpCS 2:8 family::Member
+=> node navigationTargetCS 2:13 ?String?
+=> node navigationChainCS 2:22 ?String?
+=> node prefixedExpCS 2:30 String
+=> node variableExpCS 2:30 String
+
+### atPreInInv
+context family::Member inv:
+  self.firstName@pre == "a"
+=> inv 1 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 Boolean
+=> node infixedExpCS 2:2 Boolean
+=> node prefixedExpCS 2:2 ERROR
+=> node selfExpCS 2:2 family::Member
+=> node navigationTargetCS 2:7 ?String?
+=> node navigationChainCS 2:16 ERROR
+=> node prefixedExpCS 2:24 String
+=> node literalExpCS 2:24 String
+=> 2:16-2:20 ERROR type-checker fix=null | '@pre' is only valid inside 'post' blocks
+
+### atPreInPre
+context family::Member::rename(n : String)
+  pre: self.firstName@pre == n
+=> pre 2 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node preCS 2:2 Boolean
+=> node specificationCS 2:7 Boolean
+=> node infixedExpCS 2:7 Boolean
+=> node prefixedExpCS 2:7 ERROR
+=> node selfExpCS 2:7 family::Member
+=> node navigationTargetCS 2:12 ?String?
+=> node navigationChainCS 2:21 ERROR
+=> node prefixedExpCS 2:29 String
+=> node variableExpCS 2:29 String
+=> 2:21-2:25 ERROR type-checker fix=null | '@pre' is only valid inside 'post' blocks
+
+### atPreWithoutPropertyAccess
+context family::Member::rename(n : String)
+  post: self@pre == self
+=> post 2 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node postCS 2:2 Boolean
+=> node specificationCS 2:8 Boolean
+=> node infixedExpCS 2:8 Boolean
+=> node prefixedExpCS 2:8 ERROR
+=> node selfExpCS 2:8 family::Member
+=> node navigationChainCS 2:12 ERROR
+=> node prefixedExpCS 2:20 family::Member
+=> node selfExpCS 2:20 family::Member
+=> 2:12-2:16 ERROR type-checker fix=null | '@pre' must directly follow a property access, e.g. 'self.attr@pre'
+
+### lifecyclePredicatesInPost
+context family::Family::addSon(n : String)
+  post: self.oclIsNew() and self.father.oclIsNew()
+=> post 2 Boolean
+=> node contextDeclCS 1:0 family::Family
+=> node classifierContextCS 1:0 family::Family
+=> node postCS 2:2 Boolean
+=> node specificationCS 2:8 Boolean
+=> node infixedExpCS 2:8 Boolean
+=> node prefixedExpCS 2:8 !Boolean!
+=> node selfExpCS 2:8 family::Family
+=> node lifecyclePredicateCS 2:13 !Boolean!
+=> node prefixedExpCS 2:28 !Boolean!
+=> node selfExpCS 2:28 family::Family
+=> node navigationTargetCS 2:33 ?family::Member?
+=> node lifecyclePredicateCS 2:40 !Boolean!
+
+### lifecyclePredicateOnCollection
+context family::Family::addSon(n : String)
+  post: self.sons.oclIsNew()
+=> post 2 <Boolean>
+=> node contextDeclCS 1:0 family::Family
+=> node classifierContextCS 1:0 family::Family
+=> node postCS 2:2 Boolean
+=> node specificationCS 2:8 <Boolean>
+=> node prefixedExpCS 2:8 <Boolean>
+=> node selfExpCS 2:8 family::Family
+=> node navigationTargetCS 2:13 <family::Member>
+=> node lifecyclePredicateCS 2:18 <Boolean>
+
+### lifecyclePredicateInInv
+context family::Member inv:
+  self.oclIsNew()
+=> inv 1 ERROR
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 ERROR
+=> node prefixedExpCS 2:2 ERROR
+=> node selfExpCS 2:2 family::Member
+=> node lifecyclePredicateCS 2:7 ERROR
+=> 2:7--1:-1 ERROR type-checker fix=null | 'oclIsNew()' is only valid inside 'post' blocks
+
+### lifecyclePredicateInPre
+context family::Member::rename(n : String)
+  pre: self.oclIsNew()
+=> pre 2 ERROR
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node preCS 2:2 Boolean
+=> node specificationCS 2:7 ERROR
+=> node prefixedExpCS 2:7 ERROR
+=> node selfExpCS 2:7 family::Member
+=> node lifecyclePredicateCS 2:12 ERROR
+=> 2:12--1:-1 ERROR type-checker fix=null | 'oclIsNew()' is only valid inside 'post' blocks
+
+### lifecyclePredicateOnPrimitive
+context family::Member::rename(n : String)
+  post: self.firstName.oclIsNew()
+=> post 2 ERROR
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node postCS 2:2 Boolean
+=> node specificationCS 2:8 ERROR
+=> node prefixedExpCS 2:8 ERROR
+=> node selfExpCS 2:8 family::Member
+=> node navigationTargetCS 2:13 ?String?
+=> node lifecyclePredicateCS 2:23 ERROR
+=> 2:23--1:-1 ERROR type-checker fix=null | 'oclIsNew()' requires an object receiver, got ?String?
+
+### allInstances
+context family::Member inv:
+  family::Member.allInstances().size() > 0
+=> inv 1 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 Boolean
+=> node infixedExpCS 2:2 Boolean
+=> node prefixedExpCS 2:2 family::Member
+=> node navigationChainCS 2:16 <family::Member>
+=> node collectionOpCS 2:17 <family::Member>
+=> node navigationChainCS 2:31 Integer
+=> node collectionOpCS 2:32 Integer
+=> node prefixedExpCS 2:41 Integer
+=> node literalExpCS 2:41 Integer
+
+### allInstancesOnObject
+context family::Member inv:
+  self.allInstances().size() > 0
+=> inv 1 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 Boolean
+=> node infixedExpCS 2:2 Boolean
+=> node prefixedExpCS 2:2 Integer
+=> node selfExpCS 2:2 family::Member
+=> node collectionOpCS 2:7 <family::Member>
+=> node collectionOpCS 2:22 Integer
+=> node prefixedExpCS 2:31 Integer
+=> node literalExpCS 2:31 Integer
+
+### allInstancesOnPrimitive
+context family::Member inv:
+  self.firstName.allInstances().size() > 0
+=> inv 1 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 Boolean
+=> node infixedExpCS 2:2 Boolean
+=> node prefixedExpCS 2:2 ERROR
+=> node selfExpCS 2:2 family::Member
+=> node navigationTargetCS 2:7 ?String?
+=> node prefixedExpCS 2:41 Integer
+=> node literalExpCS 2:41 Integer
+=> 2:17--1:-1 ERROR type-checker fix=null | allInstances() requires metaclass receiver
+
+### messageOperator
+context family::Member inv:
+  self ^ self
+=> inv 1 family::Member
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 family::Member
+=> node infixedExpCS 2:2 family::Member
+=> node prefixedExpCS 2:2 family::Member
+=> node selfExpCS 2:2 family::Member
+=> 2:2--1:-1 WARNING type-checker fix=null | Message operator '^' not yet implemented
+
+### oclIsKindOfSingle
+context family::Member inv:
+  self.oclIsKindOf(family::Member)
+=> inv 1 !Boolean!
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 !Boolean!
+=> node prefixedExpCS 2:2 !Boolean!
+=> node selfExpCS 2:2 family::Member
+=> node typeOpCS 2:7 !Boolean!
+=> node typeExpCS 2:19 family::Member
+=> node typeNameExpCS 2:19 family::Member
+
+### oclIsKindOfCollection
+context family::Family inv:
+  self.sons.oclIsKindOf(family::Member)
+=> inv 1 <Boolean>
+=> node contextDeclCS 1:0 family::Family
+=> node classifierContextCS 1:0 family::Family
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 <Boolean>
+=> node prefixedExpCS 2:2 <Boolean>
+=> node selfExpCS 2:2 family::Family
+=> node navigationTargetCS 2:7 <family::Member>
+=> node typeOpCS 2:12 <Boolean>
+=> node typeExpCS 2:24 family::Member
+=> node typeNameExpCS 2:24 family::Member
+
+### oclIsTypeOfCollection
+context family::Family inv:
+  self.sons.oclIsTypeOf(persons::Person)
+=> inv 1 <Boolean>
+=> node contextDeclCS 1:0 family::Family
+=> node classifierContextCS 1:0 family::Family
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 <Boolean>
+=> node prefixedExpCS 2:2 <Boolean>
+=> node selfExpCS 2:2 family::Family
+=> node navigationTargetCS 2:7 <family::Member>
+=> node typeOpCS 2:12 <Boolean>
+=> node typeExpCS 2:24 persons::Person
+=> node typeNameExpCS 2:24 persons::Person
+
+### oclIsKindOfOnError
+context family::Member inv:
+  nope.oclIsKindOf(family::Member)
+=> inv 1 ERROR
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 ERROR
+=> node prefixedExpCS 2:2 ERROR
+=> node variableExpCS 2:2 ERROR
+=> 2:2-2:6 ERROR type-checker fix=null | Undefined variable: nope
+
+### oclAsTypeUnrelatedClasses
+context family::Member inv:
+  self.oclAsType(persons::Person)
+=> inv 1 ERROR
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 ERROR
+=> node prefixedExpCS 2:2 ERROR
+=> node selfExpCS 2:2 family::Member
+=> node typeOpCS 2:7 ERROR
+=> node typeNameExpCS 2:17 persons::Person
+=> 2:7--1:-1 ERROR type-checker fix=null | Cannot cast family::Member to unrelated type persons::Person (no class is a kind of both, so the result would always be empty)
+
+### oclAsTypeCollection
+context family::Family inv:
+  self.sons.oclAsType(family::Member)
+=> inv 1 <family::Member>
+=> node contextDeclCS 1:0 family::Family
+=> node classifierContextCS 1:0 family::Family
+=> node invCS 1:23 ERROR
+=> node specificationCS 2:2 <family::Member>
+=> node prefixedExpCS 2:2 <family::Member>
+=> node selfExpCS 2:2 family::Family
+=> node navigationTargetCS 2:7 <family::Member>
+=> node typeOpCS 2:12 <family::Member>
+=> node typeExpCS 2:22 family::Member
+=> node typeNameExpCS 2:22 family::Member
+=> 1:23--1:-1 ERROR type-checker fix=null | Invariant must be Boolean, got <family::Member>
+
+### oclAsTypeCollectionTarget
+context family::Member inv:
+  self.firstName.oclAsType(Set(String))
+=> inv 1 ?String?
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 ERROR
+=> node specificationCS 2:2 ?String?
+=> node prefixedExpCS 2:2 ?String?
+=> node selfExpCS 2:2 family::Member
+=> node navigationTargetCS 2:7 ?String?
+=> node typeOpCS 2:17 ?String?
+=> node typeExpCS 2:27 String
+=> node collectionTypeCS 2:27 {String}
+=> node primitiveTypeCS 2:31 String
+=> 1:23--1:-1 ERROR type-checker fix=null | Invariant must be Boolean, got ?String?
+
+### oclAsTypeUnrelatedPrimitive
+context family::Member inv:
+  self.firstName.oclAsType(Integer)
+=> inv 1 ERROR
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 ERROR
+=> node prefixedExpCS 2:2 ERROR
+=> node selfExpCS 2:2 family::Member
+=> node navigationTargetCS 2:7 ?String?
+=> node typeOpCS 2:17 ERROR
+=> node primitiveTypeCS 2:27 Integer
+=> 2:17--1:-1 ERROR type-checker fix=null | Cannot cast ?String? to unrelated type Integer
+
+### oclAsTypeObjectToPrimitive
+context family::Member inv:
+  self.oclAsType(String)
+=> inv 1 ERROR
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 ERROR
+=> node prefixedExpCS 2:2 ERROR
+=> node selfExpCS 2:2 family::Member
+=> node typeOpCS 2:7 ERROR
+=> node primitiveTypeCS 2:17 String
+=> 2:7--1:-1 ERROR type-checker fix=null | Cannot cast family::Member to unrelated type String
+
+### oclAsTypeUnknownType
+context family::Member inv:
+  self.oclAsType(Nope)
+=> inv 1 !ERROR!
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 !ERROR!
+=> node prefixedExpCS 2:2 !ERROR!
+=> node selfExpCS 2:2 family::Member
+=> node typeOpCS 2:7 !ERROR!
+=> node typeExpCS 2:17 ERROR
+=> 2:17--1:-1 ERROR type-checker fix=null | Unknown type: Nope
+
+### oclAsTypeOnError
+context family::Member inv:
+  nope.oclAsType(Integer)
+=> inv 1 ERROR
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 ERROR
+=> node prefixedExpCS 2:2 ERROR
+=> node variableExpCS 2:2 ERROR
+=> 2:2-2:6 ERROR type-checker fix=null | Undefined variable: nope
+
+### oclIsTypeOfSingle
+context family::Member inv:
+  self.oclIsTypeOf(family::Member)
+=> inv 1 !Boolean!
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 !Boolean!
+=> node prefixedExpCS 2:2 !Boolean!
+=> node selfExpCS 2:2 family::Member
+=> node typeOpCS 2:7 !Boolean!
+=> node typeExpCS 2:19 family::Member
+=> node typeNameExpCS 2:19 family::Member
+
+### atPreInPrefixedQualifiedChain
+context family::Member::rename(n : String)
+  post: family::Member.allInstances()@pre.isEmpty()
+=> post 2 ERROR
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node postCS 2:2 Boolean
+=> node specificationCS 2:8 ERROR
+=> node prefixedExpCS 2:8 family::Member
+=> node navigationChainCS 2:22 <family::Member>
+=> node collectionOpCS 2:23 <family::Member>
+=> node navigationChainCS 2:37 ERROR
+=> node navigationChainCS 2:41 ERROR
+=> 2:37-2:41 ERROR type-checker fix=null | '@pre' must directly follow a property access, e.g. 'self.attr@pre'
+
+### allInstancesUnknownClass
+context family::Member inv:
+  family::Nope.allInstances().isEmpty()
+=> inv 1 ERROR
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 1:23 Boolean
+=> node specificationCS 2:2 ERROR
+=> 2:10-2:14 ERROR type-checker fix=null | Unknown class 'Nope' in metamodel 'family'
+
+### resultInPost
+context family::Member::fullName() : String
+  post: result == self.firstName
+=> post 2 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node postCS 2:2 Boolean
+=> node specificationCS 2:8 Boolean
+=> node infixedExpCS 2:8 Boolean
+=> node prefixedExpCS 2:8 String
+=> node variableExpCS 2:8 String
+=> node prefixedExpCS 2:18 ?String?
+=> node selfExpCS 2:18 family::Member
+=> node navigationTargetCS 2:23 ?String?
+
+### resultInPre
+context family::Member::fullName() : String
+  pre: result == ""
+=> pre 2 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node preCS 2:2 Boolean
+=> node specificationCS 2:7 Boolean
+=> node infixedExpCS 2:7 Boolean
+=> node prefixedExpCS 2:7 ERROR
+=> node variableExpCS 2:7 ERROR
+=> node prefixedExpCS 2:17 String
+=> node literalExpCS 2:17 String
+=> 2:7--1:-1 ERROR type-checker fix=null | 'result' is only valid inside 'post' blocks
+
+### resultWithoutReturnType
+context family::Member::rename(n : String)
+  post: result == n
+=> post 2 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node postCS 2:2 Boolean
+=> node specificationCS 2:8 Boolean
+=> node infixedExpCS 2:8 Boolean
+=> node prefixedExpCS 2:8 ERROR
+=> node variableExpCS 2:8 ERROR
+=> node prefixedExpCS 2:18 String
+=> node variableExpCS 2:18 String
+=> 2:8-2:14 ERROR type-checker fix=null | Undefined variable: result
+
+### postInClassifierContext
+context family::Member
+  post: self.firstName@pre == self.firstName
+=> post 2 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node postCS 2:2 Boolean
+=> node specificationCS 2:8 Boolean
+=> node infixedExpCS 2:8 Boolean
+=> node prefixedExpCS 2:8 ?String?
+=> node selfExpCS 2:8 family::Member
+=> node navigationTargetCS 2:13 ?String?
+=> node navigationChainCS 2:22 ?String?
+=> node prefixedExpCS 2:30 ?String?
+=> node selfExpCS 2:30 family::Member
+=> node navigationTargetCS 2:35 ?String?
+=> 2:2-2:6 ERROR type-checker fix=null | 'post' is only valid in an operation context, e.g. 'context family::Member::op() post: ...'
+
+### invInOperationContext
+context family::Member::rename(n : String)
+  inv: self.firstName == n
+=> inv 2 Boolean
+=> node contextDeclCS 1:0 family::Member
+=> node classifierContextCS 1:0 family::Member
+=> node invCS 2:2 Boolean
+=> node specificationCS 2:7 Boolean
+=> node infixedExpCS 2:7 Boolean
+=> node prefixedExpCS 2:7 ?String?
+=> node selfExpCS 2:7 family::Member
+=> node navigationTargetCS 2:12 ?String?
+=> node prefixedExpCS 2:25 String
+=> node variableExpCS 2:25 String
+=> 2:2-2:5 ERROR type-checker fix=null | An operation context has no invariants; declare them on the class, e.g. 'context family::Member inv: ...'

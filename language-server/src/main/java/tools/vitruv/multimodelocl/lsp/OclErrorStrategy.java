@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -7,6 +7,7 @@
  *
  * SPDX-License-Identifier: EPL-2.0
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.lsp;
 
 import org.antlr.v4.runtime.DefaultErrorStrategy;
@@ -43,7 +44,9 @@ final class OclErrorStrategy extends DefaultErrorStrategy {
 
   @Override
   protected void reportUnwantedToken(Parser recognizer) {
-    if (inErrorRecoveryMode(recognizer)) return;
+    if (inErrorRecoveryMode(recognizer)) {
+      return;
+    }
 
     beginErrorCondition(recognizer);
 

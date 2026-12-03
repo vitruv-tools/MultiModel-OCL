@@ -73,6 +73,8 @@
                                     <groupId>tools.vitruv.multimodelocl</groupId>
                                     <artifactId>multimodelocl-language</artifactId>
                                     <version>${project.version}</version>
+                                    <!-- the standalone CLI with all dependencies, not the library jar -->
+                                    <classifier>cli</classifier>
                                     <destFileName>multimodelocl.jar</destFileName>
                                 </artifactItem>
                             </artifactItems>

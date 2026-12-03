@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,22 +10,23 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.strings;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.junit.jupiter.api.Test;
 import tools.vitruv.multimodelocl.DummyTestSpecification;
-import tools.vitruv.multimodelocl.OCLLexer;
-import tools.vitruv.multimodelocl.OCLParser;
-import tools.vitruv.multimodelocl.evaluator.OCLElement;
-import tools.vitruv.multimodelocl.evaluator.Value;
+import tools.vitruv.multimodelocl.MultiModelOCLLexer;
+import tools.vitruv.multimodelocl.MultiModelOCLParser;
+import tools.vitruv.multimodelocl.evaluator.value.OCLElement;
+import tools.vitruv.multimodelocl.evaluator.value.Value;
 
 /**
- * Fundamental test suite for String literals and comparison operations in MultiModelOCLInterface.
+ * Fundamental test suite for String literals and comparison operations in MultiModelOCL.
  *
  * @see Value Runtime value representation
  * @see OCLElement.StringValue String element wrapper
@@ -33,25 +34,25 @@ import tools.vitruv.multimodelocl.evaluator.Value;
  * @see tools.vitruv.multimodelocl.evaluator.EvaluationVisitor Evaluates string expressions
  * @see tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor Type checks string expressions
  */
-public class StringTest extends DummyTestSpecification {
+class StringTest extends DummyTestSpecification {
 
   // ==================== String Literals ====================
 
   /** Tests basic string literal: {@code "hello"} → {@code ["hello"]}. */
   @Test
-  public void testSimpleString() {
+  void testSimpleString() {
     assertSingleString(compile("\"hello\""), "hello");
   }
 
   /** Tests empty string literal: {@code ""} → singleton {@code [""]} (not empty collection). */
   @Test
-  public void testEmptyString() {
+  void testEmptyString() {
     assertSingleString(compile("\"\""), "");
   }
 
   /** Tests string with spaces: {@code "hello world"} → {@code ["hello world"]}. */
   @Test
-  public void testStringWithSpaces() {
+  void testStringWithSpaces() {
     assertSingleString(compile("\"hello world\""), "hello world");
   }
 
@@ -59,19 +60,19 @@ public class StringTest extends DummyTestSpecification {
 
   /** Tests string equality (true): {@code "hello" == "hello"} → {@code [true]}. */
   @Test
-  public void testStringEquality() {
+  void testStringEquality() {
     assertSingleBool(compile("\"hello\" == \"hello\""), true);
   }
 
   /** Tests string inequality (true): {@code "hello" != "world"} → {@code [true]}. */
   @Test
-  public void testStringInequalityTrue() {
+  void testStringInequalityTrue() {
     assertSingleBool(compile("\"hello\" != \"world\""), true);
   }
 
   /** Tests string inequality (false): {@code "test" != "test"} → {@code [false]}. */
   @Test
-  public void testStringInequalityFalse() {
+  void testStringInequalityFalse() {
     assertSingleBool(compile("\"test\" != \"test\""), false);
   }
 
@@ -79,7 +80,7 @@ public class StringTest extends DummyTestSpecification {
 
   /** Tests Set with string elements: {@code Set{"a","b","c"}} → 3 elements. */
   @Test
-  public void testStringSet() {
+  void testStringSet() {
     Value result = compile("Set{\"a\", \"b\", \"c\"}");
     assertSize(result, 3);
     assertTrue(result.includes(new OCLElement.StringValue("a")));
@@ -89,7 +90,7 @@ public class StringTest extends DummyTestSpecification {
 
   /** Tests size() on string Set: {@code Set{"hello","world"}.size()} → {@code [2]}. */
   @Test
-  public void testStringSetSize() {
+  void testStringSetSize() {
     assertSingleInt(compile("Set{\"hello\", \"world\"}.size()"), 2);
   }
 
@@ -98,7 +99,7 @@ public class StringTest extends DummyTestSpecification {
    * [true]}.
    */
   @Test
-  public void testStringSetIncludes() {
+  void testStringSetIncludes() {
     assertSingleBool(compile("Set{\"apple\", \"banana\"}.includes(\"apple\")"), true);
   }
 
@@ -107,7 +108,8 @@ public class StringTest extends DummyTestSpecification {
   /** Overrides parse entry point to use {@code infixedExpCS()} for string expressions. */
   @Override
   protected ParseTree parse(String input) {
-    CommonTokenStream tokens = new CommonTokenStream(new OCLLexer(CharStreams.fromString(input)));
-    return new OCLParser(tokens).infixedExpCS();
+    CommonTokenStream tokens =
+        new CommonTokenStream(new MultiModelOCLLexer(CharStreams.fromString(input)));
+    return new MultiModelOCLParser(tokens).infixedExpCS();
   }
 }

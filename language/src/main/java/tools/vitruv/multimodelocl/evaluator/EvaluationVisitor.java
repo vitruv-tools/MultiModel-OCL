@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,32 +10,38 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.evaluator;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.function.BiFunction;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 import org.antlr.v4.runtime.ParserRuleContext;
-import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.ParseTreeProperty;
-import org.antlr.v4.runtime.tree.TerminalNode;
 import org.eclipse.emf.ecore.EClass;
-import org.eclipse.emf.ecore.EEnumLiteral;
 import org.eclipse.emf.ecore.EObject;
-import org.eclipse.emf.ecore.EStructuralFeature;
-import org.eclipse.emf.ecore.EcorePackage;
-import tools.vitruv.multimodelocl.OCLBaseVisitor;
-import tools.vitruv.multimodelocl.OCLParser;
-import tools.vitruv.multimodelocl.common.AbstractPhaseVisitor;
+import tools.vitruv.multimodelocl.MultiModelOCLParser;
+import tools.vitruv.multimodelocl.analysis.SingleValueAnalysis;
 import tools.vitruv.multimodelocl.common.ErrorCollector;
-import tools.vitruv.multimodelocl.common.ErrorSeverity;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapperInterface;
-import tools.vitruv.multimodelocl.symboltable.*;
-import tools.vitruv.multimodelocl.typechecker.Type;
-import tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor;
+import tools.vitruv.multimodelocl.evaluator.value.OCLElement;
+import tools.vitruv.multimodelocl.evaluator.value.Value;
+import tools.vitruv.multimodelocl.introspection.ClassOperations;
+import tools.vitruv.multimodelocl.model.ModelAccess;
+import tools.vitruv.multimodelocl.model.PreState;
+import tools.vitruv.multimodelocl.symboltable.AbstractPhaseVisitor;
+import tools.vitruv.multimodelocl.symboltable.LocalScope;
+import tools.vitruv.multimodelocl.symboltable.Scope;
+import tools.vitruv.multimodelocl.symboltable.SymbolTable;
+import tools.vitruv.multimodelocl.symboltable.VariableSymbol;
+import tools.vitruv.multimodelocl.typechecker.TypeNames;
+import tools.vitruv.multimodelocl.types.Type;
+import tools.vitruv.multimodelocl.types.UnionClasses;
 
 /**
  * Phase 3 visitor that evaluates OCL expressions and produces runtime values.
@@ -46,22 +52,23 @@ import tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor;
  *
  * <h2>Architecture</h2>
  *
- * The evaluator uses pre-computed type information from {@link TypeCheckVisitor} stored in {@code
- * nodeTypes} to perform type-dependent operations correctly. It maintains a {@code receiverStack}
- * to handle method chaining (e.g., {@code collection.select(...).size()}) and uses the symbol table
- * for variable resolution.
+ * <p>The evaluator uses pre-computed type information from the type checking phase stored in {@code
+ * nodeTypes} (a {@code ParseTreeProperty<Type>}) to perform type-dependent operations correctly. It
+ * maintains a {@code receiverStack} to handle method chaining (e.g., {@code
+ * collection.select(...).size()}) and uses the symbol table for variable resolution.
  *
  * <h2>Error Handling</h2>
  *
- * Runtime errors (e.g., division by zero, type mismatches) are reported through the {@link
+ * <p>Runtime errors (e.g., division by zero, type mismatches) are reported through the {@link
  * ErrorCollector} with source location information. The evaluator returns {@code
  * Value.empty(Type.ERROR)} for failed operations.
  *
  * @see Value The runtime value type representing OCL collections
- * @see TypeCheckVisitor Phase 2 visitor that produces type information
  * @see AbstractPhaseVisitor Base class providing common visitor infrastructure
  */
 public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
+
+  private static final String PHASE_TAG = "evaluator";
 
   // ==================== Instance Fields ====================
 
@@ -74,15 +81,8 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   private final ParseTreeProperty<Type> nodeTypes;
 
   /**
-   * EObject instances that violated a constraint, in evaluation order.
-   *
-   * <p>Populated during {@link #visitClassifierContextCS}: one entry per instance where the
-   * invariant evaluated to false. Used by callers to produce precise violation messages.
-   */
-  private final List<EObject> violatingInstances = new ArrayList<>();
-
-  /**
-   * Violation records produced during evaluation, one per violated invariant instance.
+   * Violation records produced during evaluation, one per violated constraint (inv, pre or post)
+   * and instance.
    *
    * @param severity The @severity value (never null; defaults to "WARNING").
    * @param customMessage The interpolated @message template, or {@code null} when no @message
@@ -91,13 +91,55 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    */
   public record ViolationRecord(String severity, String customMessage, EObject instance) {}
 
-  private final List<ViolationRecord> violationRecords = new ArrayList<>();
+  /**
+   * One {@code pre}/{@code post} block that was not evaluated because this run has no pre-state
+   * (see {@link PrePostMode#SKIP}).
+   *
+   * @param kind {@code "pre"} or {@code "post"}
+   * @param blockName the block's own optional name (e.g. {@code p1} in {@code pre p1: ...}), or
+   *     {@code null} if unnamed
+   * @param contextName the enclosing context's display name (e.g. {@code spaceMission::Spacecraft})
+   */
+  public record SkippedConstraint(String kind, String blockName, String contextName) {}
 
-  /* Cache for allInstances() results to avoid redundant metamodel queries during evaluation. */
-  private final java.util.Map<EClass, Value> allInstancesCache = new java.util.HashMap<>();
+  /** Violations and skipped blocks recorded during this evaluation run. */
+  private final ConstraintResultRecorder resultRecorder = new ConstraintResultRecorder();
 
-  /** Token stream for potential future use (e.g., accessing comments or whitespace). */
-  private org.antlr.v4.runtime.TokenStream tokens;
+  /**
+   * Number of context instances {@link #visitClassifierContextCS} evaluated its inv/pre/post blocks
+   * for during this run. Pure bookkeeping (reported in the evaluation outcome); it has no influence
+   * on evaluation.
+   */
+  private int evaluatedInstanceCount = 0;
+
+  /**
+   * Number of right operands of {@code and}, {@code or} and {@code implies} this run skipped
+   * because the left operand already decided the result. Pure bookkeeping (for tests and
+   * statistics); it has no influence on evaluation.
+   */
+  private int skippedOperandCount = 0;
+
+  /**
+   * Optional replacement for the context extension in {@link #visitClassifierContextCS}: when set,
+   * it supplies the instances to evaluate per classifier context instead of {@code
+   * specification.getAllInstances(contextClass)}. {@code null} (the default) keeps the
+   * full-extension behaviour unchanged.
+   */
+  private Function<MultiModelOCLParser.ClassifierContextCSContext, List<EObject>>
+      contextInstanceOverride = null;
+
+  /**
+   * Every EClass the current constraint needs the extension of, collected from the type-checked AST
+   * before evaluation (static query analysis, Wei &amp; Kolovos, BigMDE 2015, Section 3.2).
+   */
+  private Set<EClass> prescannedTypes = Set.of();
+
+  /**
+   * The extensions of {@link #prescannedTypes}, fetched with one request on first need; {@code
+   * null} until then, so an evaluation that never asks for an extension (e.g. one with a
+   * context-instance override) does not trigger a traversal.
+   */
+  private Map<EClass, List<EObject>> prescannedInstances;
 
   /**
    * Stack of receiver values for navigation chains.
@@ -113,28 +155,121 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    *   <li>Push [2,3] → visit size → pop → result 2
    * </ol>
    */
-  private Deque<Value> receiverStack = new ArrayDeque<>();
+  private final Deque<Value> receiverStack = new ArrayDeque<>();
+
+  /** The values of the variables of this evaluation; the symbols themselves carry no values. */
+  private final Environment environment = new Environment();
+
+  /** Runtime semantics of the String operations, see {@link StringOperationEvaluation}. */
+  private final StringOperationEvaluation strings =
+      new StringOperationEvaluation(new EvaluationContext());
+
+  /** Runtime semantics of the numeric operations, see {@link NumericOperationEvaluation}. */
+  private final NumericOperationEvaluation numerics =
+      new NumericOperationEvaluation(new EvaluationContext());
+
+  /** Runtime semantics of the collection operations, see {@link CollectionOperationEvaluation}. */
+  private final CollectionOperationEvaluation collections =
+      new CollectionOperationEvaluation(new EvaluationContext());
+
+  /** Runtime semantics of the iterator operations, see {@link IteratorOperationEvaluation}. */
+  private final IteratorOperationEvaluation iterators =
+      new IteratorOperationEvaluation(new EvaluationContext());
+
+  /**
+   * Runtime semantics of {@code @pre} and {@code oclIsNew()} against this run's pre-state, see
+   * {@link PreStateEvaluation}.
+   */
+  private final PreStateEvaluation preStates;
+
+  /** Runtime semantics of navigation chains, see {@link NavigationEvaluation}. */
+  private final NavigationEvaluation navigation;
+
+  /**
+   * Runtime semantics of allInstances and the type operations, see {@link
+   * MetamodelOperationEvaluation}.
+   */
+  private final MetamodelOperationEvaluation metamodelOperations;
+
+  /**
+   * Runtime semantics of linguistic navigation (mirrors), see {@link MirrorOperationEvaluation}.
+   */
+  private final MirrorOperationEvaluation mirrors;
+
+  /** Which constraint blocks this run evaluates, see {@link PrePostMode}. */
+  private final PrePostMode mode;
+
+  /** Decides which logical operands can be skipped without hiding a runtime error. */
+  private final ErrorFreeAnalysis errorFreeAnalysis;
+
+  /**
+   * Value of each number and string literal node, computed once instead of re-parsing the literal
+   * for every context instance and iteration step. Safe to share: values are immutable.
+   */
+  private final Map<ParserRuleContext, Value> literalValues = new IdentityHashMap<>();
 
   // ==================== Constructor ====================
 
   /**
-   * Constructs an EvaluationVisitor for Phase 3 of the compilation pipeline.
+   * Constructs an EvaluationVisitor for Phase 3 of the compilation pipeline without a pre-state:
+   * invariants are evaluated, {@code pre}/{@code post} blocks are skipped and reported (see {@link
+   * PrePostMode#SKIP}).
    *
-   * @param symbolTable The symbol table containing variable and type definitions
+   * @param st The symbol table containing variable and type definitions
    * @param specification The metamodel wrapper providing access to model instances
    * @param errors The error collector for reporting runtime errors
    * @param nodeTypes Pre-computed type information from the type checking phase
    */
   public EvaluationVisitor(
-      SymbolTable symbolTable,
-      MetamodelWrapperInterface specification,
+      SymbolTable st,
+      ModelAccess specification,
       ErrorCollector errors,
       ParseTreeProperty<Type> nodeTypes) {
-    super(symbolTable, specification, errors);
+    this(st, specification, errors, nodeTypes, PrePostMode.SKIP, null);
+  }
+
+  /**
+   * Constructs an EvaluationVisitor for one run of Phase 3.
+   *
+   * @param st The symbol table containing variable and type definitions
+   * @param specification the models this run evaluates against: the post-state models for {@link
+   *     PrePostMode#SKIP} and {@link PrePostMode#POST_STATE}, the pre-state models for {@link
+   *     PrePostMode#PRE_STATE}
+   * @param errors The error collector for reporting runtime errors
+   * @param nodeTypes Pre-computed type information from the type checking phase
+   * @param mode which blocks this run evaluates
+   * @param preState the pre-state that {@code @pre} and {@code oclIsNew()} refer to; required for
+   *     {@link PrePostMode#POST_STATE}, ignored otherwise
+   */
+  public EvaluationVisitor(
+      SymbolTable st,
+      ModelAccess specification,
+      ErrorCollector errors,
+      ParseTreeProperty<Type> nodeTypes,
+      PrePostMode mode,
+      PreState preState) {
+    super(st, specification, errors);
+    if (mode == PrePostMode.POST_STATE && preState == null) {
+      throw new IllegalArgumentException("a post-state run needs a pre-state");
+    }
     this.nodeTypes = nodeTypes;
+    this.errorFreeAnalysis = new ErrorFreeAnalysis(nodeTypes);
+    this.mode = mode;
+    PreState effectivePreState = mode == PrePostMode.POST_STATE ? preState : null;
+    this.preStates = new PreStateEvaluation(new EvaluationContext(), effectivePreState);
+    this.mirrors = new MirrorOperationEvaluation(new EvaluationContext(), preStates.preState());
+    this.metamodelOperations =
+        new MetamodelOperationEvaluation(
+            new EvaluationContext(), nodeTypes, this::instancesOf, specification);
+    this.navigation = new NavigationEvaluation(new EvaluationContext(), preStates, mirrors);
   }
 
   // ==================== Error Reporting ====================
+
+  @Override
+  protected String phaseTag() {
+    return PHASE_TAG;
+  }
 
   /**
    * Reports an undefined variable error.
@@ -146,32 +281,7 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    */
   @Override
   protected void handleUndefinedSymbol(String name, org.antlr.v4.runtime.ParserRuleContext ctx) {
-    errors.add(
-        ctx.getStart().getLine(),
-        ctx.getStart().getCharPositionInLine(),
-        "Variable not bound: " + name,
-        ErrorSeverity.ERROR,
-        "evaluator");
-  }
-
-  /**
-   * Reports a runtime error and returns an error value.
-   *
-   * <p>Convenience method for reporting errors with source location and returning {@code
-   * Value.empty(Type.ERROR)}.
-   *
-   * @param message The error message
-   * @param ctx The parse tree context where the error occurred
-   * @return An empty error value
-   */
-  private Value error(String message, org.antlr.v4.runtime.ParserRuleContext ctx) {
-    errors.add(
-        ctx.getStart().getLine(),
-        ctx.getStart().getCharPositionInLine(),
-        message,
-        ErrorSeverity.ERROR,
-        "evaluator");
-    return Value.empty(Type.ERROR);
+    reportError(ctx, "Variable not bound: " + name);
   }
 
   // ==================== Context Declaration (Entry Point) ====================
@@ -195,12 +305,37 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return The value of the last evaluated constraint, or empty if none
    */
   @Override
-  public Value visitContextDeclCS(OCLParser.ContextDeclCSContext ctx) {
+  public Value visitContextDeclCS(MultiModelOCLParser.ContextDeclCSContext ctx) {
+    prescannedTypes = AllInstancesTypeScanner.scan(ctx, nodeTypes);
+    prescannedInstances = null;
     Value lastResult = null;
-    for (OCLParser.ClassifierContextCSContext classifierCtx : ctx.classifierContextCS()) {
+    for (MultiModelOCLParser.ClassifierContextCSContext classifierCtx : ctx.classifierContextCS()) {
       lastResult = visit(classifierCtx);
     }
     return lastResult != null ? lastResult : Value.empty(Type.ERROR);
+  }
+
+  /**
+   * Returns all instances of {@code eClass} (subtypes included). Types found by the static analysis
+   * are fetched together with one request; any other type (e.g. when evaluation does not start at a
+   * {@code contextDeclCS}) falls back to a single-type request.
+   */
+  private List<EObject> instancesOf(EClass eClass) {
+    if (UnionClasses.isUnion(eClass)) {
+      // a context list {A, B} (#34): the instances of the members, each once
+      java.util.Set<EObject> union = new java.util.LinkedHashSet<>();
+      for (EClass member : UnionClasses.members(eClass)) {
+        union.addAll(instancesOf(member));
+      }
+      return new ArrayList<>(union);
+    }
+    if (!prescannedTypes.contains(eClass)) {
+      return specification.getAllInstances(eClass);
+    }
+    if (prescannedInstances == null) {
+      prescannedInstances = specification.getAllInstances(prescannedTypes);
+    }
+    return prescannedInstances.getOrDefault(eClass, Collections.emptyList());
   }
 
   // ==================== Classifier Context (Constraint Evaluation)
@@ -226,65 +361,165 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return A bag containing one boolean result per instance
    */
   @Override
-  public Value visitClassifierContextCS(OCLParser.ClassifierContextCSContext ctx) {
+  @SuppressWarnings("java:S3776")
+  public Value visitClassifierContextCS(MultiModelOCLParser.ClassifierContextCSContext ctx) {
     Type contextType = nodeTypes.get(ctx);
 
     if (contextType == null || contextType == Type.ERROR) {
-      return error("Invalid context type", ctx);
+      return Value.empty(Type.bag(Type.BOOLEAN));
     }
 
     EClass eClass = contextType.getEClass();
     if (eClass == null) {
-      return error("Context type must be a metaclass type", ctx);
+      return Value.empty(Type.bag(Type.BOOLEAN));
     }
 
-    // Retrieve all instances of the context type from the metamodel
-    List<EObject> instances = specification.getAllInstances(eClass);
+    // Retrieve all instances of the context type from the metamodel (or the caller's subset of
+    // them, if an override is installed)
+    List<EObject> instances =
+        contextInstanceOverride != null
+            ? contextInstanceOverride.apply(ctx)
+            : metamodelOperations.extension(eClass);
     List<OCLElement> allResults = new ArrayList<>();
+
+    // Everything that does not depend on the instance is set up once, not per instance: the
+    // scope, the 'self' symbol (rebound per instance, like the iterator variables - see
+    // defineIterVar/rebindIterVar), the operation parameters, the 'self' type, and the lists of
+    // invariant/pre/post nodes (ANTLR collects these anew on every accessor call).
+    Scope instanceScope = new LocalScope(symbolTable.getCurrentScope());
+    symbolTable.enterScope(instanceScope);
+    VariableSymbol selfSymbol = bindContextVariables(ctx, contextType);
+    exitScope(instanceScope);
+    // Bindings made while evaluating one instance are dropped once it is done (see Environment).
+    Environment.Mark contextBindings = environment.mark();
+    Type selfType = Type.singleton(contextType);
+    List<MultiModelOCLParser.InvCSContext> invariants =
+        mode == PrePostMode.PRE_STATE ? List.of() : ctx.invCS();
+    List<MultiModelOCLParser.PreCSContext> preconditions =
+        mode == PrePostMode.PRE_STATE ? ctx.preCS() : List.of();
+    List<MultiModelOCLParser.PostCSContext> postconditions =
+        mode == PrePostMode.POST_STATE ? ctx.postCS() : List.of();
 
     // Evaluate invariants for each instance
     for (EObject instance : instances) {
-      // Create instance-specific scope
-      Scope instanceScope = new LocalScope(symbolTable.getCurrentScope());
+      evaluatedInstanceCount++;
       symbolTable.enterScope(instanceScope);
+      environment.bind(
+          selfSymbol, Value.of(List.of(new OCLElement.MetaclassValue(instance)), selfType));
 
-      // Bind 'self' to current instance
-      Value selfValue =
-          Value.of(List.of(new OCLElement.MetaclassValue(instance)), Type.singleton(contextType));
-
-      VariableSymbol selfSymbol = symbolTable.resolveVariable("self");
-      if (selfSymbol != null) {
-        // Update existing 'self' binding
-        selfSymbol.setValue(selfValue);
-      } else {
-        // Create new 'self' binding
-        VariableSymbol newSelf =
-            new VariableSymbol("self", contextType, symbolTable.getCurrentScope(), false);
-        newSelf.setValue(selfValue);
-        symbolTable.defineVariable(newSelf);
-      }
-
-      // Evaluate all invariants for this instance
-      for (OCLParser.InvCSContext inv : ctx.invCS()) {
+      // Evaluate all invariants/preconditions/postconditions for this instance
+      for (MultiModelOCLParser.InvCSContext inv : invariants) {
+        // Re-enter defensively before each invariant - see EvaluationVisitor#exitScope(Scope):
+        // 'self' is never lazy so nothing here currently drains an outer sibling value mid-loop,
+        // but this keeps the loop correct regardless of what a future invariant body might touch.
+        symbolTable.enterScope(instanceScope);
         Value invResult = visit(inv);
-        if (invResult != null && !invResult.isEmpty()) {
-          OCLElement elem = invResult.getElements().get(0);
-          allResults.add(elem);
-          // Track violating instance for precise error reporting
-          Boolean boolResult = elem.tryGetBool();
-          if (boolResult == null || !boolResult) {
-            violatingInstances.add(instance);
-            String severity = extractSeverity(inv);
-            String customMessage = extractCustomMessage(inv, instance);
-            violationRecords.add(new ViolationRecord(severity, customMessage, instance));
-          }
-        }
+        resultRecorder.record(invResult, allResults, instance, inv.annotationCS());
+      }
+      for (MultiModelOCLParser.PreCSContext pre : preconditions) {
+        symbolTable.enterScope(instanceScope);
+        Value preResult = visit(pre);
+        resultRecorder.record(preResult, allResults, instance, pre.annotationCS());
+      }
+      for (MultiModelOCLParser.PostCSContext post : postconditions) {
+        symbolTable.enterScope(instanceScope);
+        Value postResult = visit(post);
+        resultRecorder.record(postResult, allResults, instance, post.annotationCS());
       }
 
-      symbolTable.exitScope();
+      exitScope(instanceScope);
+      environment.dropBindingsSince(contextBindings);
+    }
+
+    if (mode == PrePostMode.SKIP) {
+      resultRecorder.recordSkippedBlocks(ctx); // pre/post need a pre-state this run doesn't have
     }
 
     return Value.of(allResults, Type.bag(Type.BOOLEAN));
+  }
+
+  /**
+   * Binds {@code self} and the operation parameters of a classifier context in the current scope,
+   * once per context; the caller rebinds {@code self} for each instance.
+   *
+   * <p>Operation-context params (context Type::operation(name: Type, ...)) and {@code result}:
+   * MultiModelOCL does not invoke operations — the pre- and post-state are given as model snapshots
+   * — so, unlike 'self', these are always bound to an empty value. Binding them at all (instead of
+   * leaving them unresolved) matters: an unresolved variable is a hard evaluation error via
+   * handleUndefinedSymbol, whereas an empty-valued binding lets the constraint evaluate (per OCL#,
+   * typically to an empty result). Since that value never depends on the instance, binding once per
+   * context is equivalent to binding per instance.
+   *
+   * @return the symbol {@code self} resolves to (an existing outer binding, or a new one)
+   */
+  private VariableSymbol bindContextVariables(
+      MultiModelOCLParser.ClassifierContextCSContext ctx, Type contextType) {
+    VariableSymbol selfSymbol = symbolTable.resolveVariable("self");
+    if (selfSymbol == null) {
+      selfSymbol = new VariableSymbol("self", contextType, symbolTable.getCurrentScope(), false);
+      symbolTable.defineVariable(selfSymbol);
+    }
+    if (ctx.operationParamListCS() != null) {
+      for (MultiModelOCLParser.OperationParamCSContext param :
+          ctx.operationParamListCS().operationParamCS()) {
+        bindEmpty(param.paramName.getText());
+      }
+    }
+    if (ctx.returnType != null) {
+      bindEmpty("result");
+    }
+    return selfSymbol;
+  }
+
+  /** Binds the operation-context variable {@code name} to an empty value, defining it if needed. */
+  private void bindEmpty(String name) {
+    Value emptyValue = Value.empty(Type.ANY);
+    VariableSymbol symbol = symbolTable.resolveVariable(name);
+    if (symbol != null) {
+      environment.bind(symbol, emptyValue);
+    } else {
+      VariableSymbol newSymbol =
+          new VariableSymbol(name, Type.ANY, symbolTable.getCurrentScope(), false);
+      environment.bind(newSymbol, emptyValue);
+      symbolTable.defineVariable(newSymbol);
+    }
+  }
+
+  /**
+   * Returns the {@code pre}/{@code post} blocks that were not evaluated because this evaluation run
+   * has no pre-state (see {@link PrePostMode#SKIP}). Empty for the runs of an evaluation with a
+   * pre-state, or whenever the evaluated document has no {@code pre}/{@code post} blocks.
+   */
+  public List<SkippedConstraint> getSkippedConstraints() {
+    return resultRecorder.skippedConstraints();
+  }
+
+  /**
+   * Returns how many context instances this run evaluated (summed over all classifier contexts).
+   * Used only for statistics; see {@link #evaluatedInstanceCount}.
+   */
+  public int getEvaluatedInstanceCount() {
+    return evaluatedInstanceCount;
+  }
+
+  /**
+   * Returns how many decided right operands of {@code and}, {@code or} and {@code implies} this run
+   * skipped; see {@link #skippedOperandCount}.
+   */
+  public int getSkippedOperandCount() {
+    return skippedOperandCount;
+  }
+
+  /**
+   * Installs a replacement for the context extension (see {@link #contextInstanceOverride}). Lets a
+   * caller evaluate a constraint on a subset of the instances.
+   *
+   * @param override per classifier context, the instances to evaluate; {@code null} restores the
+   *     default full-extension behaviour
+   */
+  public void setContextInstanceOverride(
+      Function<MultiModelOCLParser.ClassifierContextCSContext, List<EObject>> override) {
+    this.contextInstanceOverride = override;
   }
 
   /**
@@ -296,75 +531,26 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return Unmodifiable list of violating EObjects in evaluation order
    */
   public List<EObject> getViolatingInstances() {
-    return Collections.unmodifiableList(violatingInstances);
+    return resultRecorder.violatingInstances();
   }
 
   /**
-   * Returns violation records produced during the last evaluation, one per violated invariant
-   * instance.
+   * Returns violation records produced during the last evaluation, one per violated constraint
+   * (inv, pre or post) and instance.
    */
   public List<ViolationRecord> getViolationRecords() {
-    return Collections.unmodifiableList(violationRecords);
-  }
-
-  private String extractSeverity(OCLParser.InvCSContext inv) {
-    for (OCLParser.AnnotationCSContext ann : inv.annotationCS()) {
-      if (ann instanceof OCLParser.SeverityAnnotationContext sev) {
-        return sev.severityValue.getText();
-      }
-    }
-    return "WARNING";
-  }
-
-  /**
-   * Returns the interpolated {@code @message} template for the invariant, or {@code null} when no
-   * {@code @message} annotation is present.
-   */
-  private String extractCustomMessage(OCLParser.InvCSContext inv, EObject instance) {
-    for (OCLParser.AnnotationCSContext ann : inv.annotationCS()) {
-      if (ann instanceof OCLParser.MessageAnnotationContext msg) {
-        String raw = msg.message.getText();
-        String template = raw.length() >= 2 ? raw.substring(1, raw.length() - 1) : raw;
-        return interpolateTemplate(template, instance);
-      }
-    }
-    return null;
-  }
-
-  private String interpolateTemplate(String template, EObject instance) {
-    // Replace {self.attr}
-    java.util.regex.Matcher m =
-        java.util.regex.Pattern.compile("\\{self\\.([a-zA-Z_]\\w*)\\}").matcher(template);
-    StringBuffer sb = new StringBuffer();
-    while (m.find()) {
-      String attr = m.group(1);
-      EStructuralFeature feature = instance.eClass().getEStructuralFeature(attr);
-      String val;
-      if (feature == null) {
-        val = "{" + attr + "}";
-      } else {
-        String raw = String.valueOf(instance.eGet(feature));
-        boolean isString = feature.getEType() == EcorePackage.Literals.ESTRING;
-        val = isString ? "\"" + raw + "\"" : raw;
-      }
-      m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(val));
-    }
-    m.appendTail(sb);
-    // Replace bare {self}
-    return sb.toString()
-        .replace(
-            "{self}", instance.eClass().getName() + "@" + Integer.toHexString(instance.hashCode()));
+    return resultRecorder.violationRecords();
   }
 
   // ==================== Annotations ====================
 
   @Override
-  public Value visitSeverityAnnotation(OCLParser.SeverityAnnotationContext ctx) {
+  public Value visitSeverityAnnotation(MultiModelOCLParser.SeverityAnnotationContext ctx) {
     return Value.boolValue(true);
   }
 
   @Override
-  public Value visitMessageAnnotation(OCLParser.MessageAnnotationContext ctx) {
+  public Value visitMessageAnnotation(MultiModelOCLParser.MessageAnnotationContext ctx) {
     return Value.boolValue(true);
   }
 
@@ -373,8 +559,9 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   /**
    * Evaluates an if-then-else expression.
    *
-   * <p>Evaluates the condition and returns the then-branch if true, else-branch if false.
-   * Implements short-circuit evaluation (only one branch is evaluated).
+   * <p>Evaluates the condition and returns the then-branch if true, else-branch if false, and "no
+   * value" ({@code []}) if the condition is empty (OCL♯). Implements short-circuit evaluation (at
+   * most one branch is evaluated).
    *
    * <p><b>Syntax:</b> {@code if <condition> then <thenBranch> else <elseBranch> endif}
    *
@@ -384,18 +571,12 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return The value of the selected branch
    */
   @Override
-  public Value visitIfExpCS(OCLParser.IfExpCSContext ctx) {
-    Value condVal = visit(ctx.condition);
-
-    if (condVal == null || condVal.size() != 1) {
-      return error("If condition must be singleton", ctx);
-    }
-
-    OCLElement condElem = condVal.getElements().get(0);
-    Boolean condition = condElem.tryGetBool();
-
+  public Value visitIfExpCS(MultiModelOCLParser.IfExpCSContext ctx) {
+    // OCL♯ (Fig. 4): a condition that is no single Boolean ("no value") makes the result []
+    Boolean condition = singleBool(visit(ctx.condition));
     if (condition == null) {
-      return error("If condition must be Boolean", ctx);
+      Type type = nodeTypes.get(ctx);
+      return Value.empty(type != null ? type : Type.ANY);
     }
 
     // Short-circuit: only evaluate the selected branch
@@ -412,1331 +593,294 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return The boolean result of the constraint evaluation
    */
   @Override
-  public Value visitInvCS(OCLParser.InvCSContext ctx) {
-    List<OCLParser.SpecificationCSContext> specs = ctx.specificationCS();
-    Value result = Value.boolValue(true);
+  public Value visitInvCS(MultiModelOCLParser.InvCSContext ctx) {
+    return evaluateSpecs(ctx.specificationCS());
+  }
 
-    for (OCLParser.SpecificationCSContext spec : specs) {
+  /**
+   * Evaluates a precondition constraint. Mirrors {@link #visitInvCS}.
+   *
+   * @param ctx The precondition node
+   * @return The boolean result of the constraint evaluation
+   */
+  @Override
+  public Value visitPreCS(MultiModelOCLParser.PreCSContext ctx) {
+    return evaluateSpecs(ctx.specificationCS());
+  }
+
+  /**
+   * Evaluates a postcondition constraint. Mirrors {@link #visitInvCS}.
+   *
+   * @param ctx The postcondition node
+   * @return The boolean result of the constraint evaluation
+   */
+  @Override
+  public Value visitPostCS(MultiModelOCLParser.PostCSContext ctx) {
+    return evaluateSpecs(ctx.specificationCS());
+  }
+
+  private Value evaluateSpecs(List<MultiModelOCLParser.SpecificationCSContext> specs) {
+    Value result = Value.boolValue(true);
+    for (MultiModelOCLParser.SpecificationCSContext spec : specs) {
       result = visit(spec);
     }
-
     return result;
   }
 
   // ==================== Collection Query Operations ====================
 
-  /**
-   * Evaluates the {@code isEmpty()} operation.
-   *
-   * <p>Returns true if the receiver collection contains zero elements.
-   *
-   * <p><b>Example:</b> {@code Bag{}.isEmpty()} → {@code true}
-   *
-   * @param ctx The isEmpty operation node
-   * @return A singleton boolean value
-   */
+  /** Evaluates {@code isEmpty()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitIsEmptyOp(OCLParser.IsEmptyOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value result = Value.boolValue(receiver.isEmpty());
-    return result;
+  public Value visitIsEmptyOp(MultiModelOCLParser.IsEmptyOpContext ctx) {
+    return collections.isEmpty(ctx);
   }
 
-  /**
-   * Evaluates the {@code notEmpty()} operation.
-   *
-   * <p>Returns true if the receiver collection contains at least one element.
-   *
-   * <p><b>Example:</b> {@code Bag{1}.notEmpty()} → {@code true}
-   *
-   * @param ctx The notEmpty operation node
-   * @return A singleton boolean value
-   */
+  /** Evaluates {@code notEmpty()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitNotEmptyOp(OCLParser.NotEmptyOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    return Value.boolValue(!receiver.isEmpty());
+  public Value visitNotEmptyOp(MultiModelOCLParser.NotEmptyOpContext ctx) {
+    return collections.notEmpty(ctx);
   }
 
-  /**
-   * Evaluates the {@code first()} operation.
-   *
-   * <p>Returns the first element of an ordered collection, or empty if the collection is empty.
-   *
-   * <p><b>Example:</b> {@code Sequence{1,2,3}.first()} → {@code 1}
-   *
-   * @param ctx The first operation node
-   * @return A singleton containing the first element, or empty
-   */
+  /** Evaluates {@code first()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitFirstOp(OCLParser.FirstOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.isEmpty()) {
-      return Value.empty(Type.optional(Type.ANY));
-    }
-    return new Value(List.of(receiver.getElements().get(0)), Type.optional(Type.ANY));
+  public Value visitFirstOp(MultiModelOCLParser.FirstOpContext ctx) {
+    return collections.first(ctx);
   }
 
-  /**
-   * Evaluates the {@code last()} operation.
-   *
-   * <p>Returns the last element of an ordered collection, or empty if the collection is empty.
-   *
-   * <p><b>Example:</b> {@code Sequence{1,2,3}.last()} → {@code 3}
-   *
-   * @param ctx The last operation node
-   * @return A singleton containing the last element, or empty
-   */
+  /** Evaluates {@code last()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitLastOp(OCLParser.LastOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.isEmpty()) {
-      return Value.empty(Type.optional(Type.ANY));
-    }
-    int lastIndex = receiver.getElements().size() - 1;
-    return new Value(List.of(receiver.getElements().get(lastIndex)), Type.optional(Type.ANY));
+  public Value visitLastOp(MultiModelOCLParser.LastOpContext ctx) {
+    return collections.last(ctx);
   }
 
-  /**
-   * Evaluates the {@code reverse()} operation.
-   *
-   * <p>Returns a new collection with elements in reverse order.
-   *
-   * <p><b>Example:</b> {@code Sequence{1,2,3}.reverse()} → {@code Sequence{3,2,1}}
-   *
-   * @param ctx The reverse operation node
-   * @return A new collection with reversed element order
-   */
+  /** Evaluates {@code reverse()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitReverseOp(OCLParser.ReverseOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<OCLElement> reversed = new ArrayList<>(receiver.getElements());
-    Collections.reverse(reversed);
-    return Value.of(reversed, receiver.getRuntimeType());
+  public Value visitReverseOp(MultiModelOCLParser.ReverseOpContext ctx) {
+    return collections.reverse(ctx);
   }
 
-  /**
-   * Evaluates the {@code size()} operation.
-   *
-   * <p>Returns the number of elements in the receiver collection.
-   *
-   * <p><b>Example:</b> {@code Bag{1,2,3}.size()} → {@code 3}
-   *
-   * @param ctx The size operation node
-   * @return A singleton integer value
-   */
+  /** Evaluates {@code size()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitSizeOp(OCLParser.SizeOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    // String.size() returns string length — but only for actual String values, not EnumValues
-    if (receiver.size() == 1) {
-      OCLElement elem = receiver.getElements().get(0);
-      if (elem instanceof OCLElement.StringValue sv) {
-        return Value.intValue(sv.value().length());
-      }
-    }
-
-    return Value.intValue(receiver.size());
+  public Value visitSizeOp(MultiModelOCLParser.SizeOpContext ctx) {
+    return collections.size(ctx);
   }
 
   // ==================== Collection Modification Operations ====================
 
-  /**
-   * Evaluates the {@code includes()} operation.
-   *
-   * <p>Returns true if the receiver collection contains an element semantically equal to the
-   * argument.
-   *
-   * <p><b>Example:</b> {@code Bag{1,2,3}.includes(2)} → {@code true}
-   *
-   * @param ctx The includes operation node
-   * @return A singleton boolean value
-   */
+  /** Evaluates {@code includes()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitIncludesOp(OCLParser.IncludesOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    if (arg.size() != 1) {
-      return error("includes() requires singleton", ctx);
-    }
-
-    OCLElement searchElem = arg.getElements().get(0);
-    boolean result = receiver.includes(searchElem);
-
-    return Value.boolValue(result);
+  public Value visitIncludesOp(MultiModelOCLParser.IncludesOpContext ctx) {
+    return collections.includes(ctx);
   }
 
-  /**
-   * Evaluates the {@code including()} operation.
-   *
-   * <p>Returns a new collection with the argument element added.
-   *
-   * <p><b>Example:</b> {@code Bag{1,2}.including(3)} → {@code Bag{1,2,3}}
-   *
-   * @param ctx The including operation node
-   * @return A new collection with the element added
-   */
+  /** Evaluates {@code including()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitIncludingOp(OCLParser.IncludingOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    if (arg.size() != 1) {
-      return error("including() requires singleton", ctx);
-    }
-    return receiver.including(arg.getElements().get(0));
+  public Value visitIncludingOp(MultiModelOCLParser.IncludingOpContext ctx) {
+    return collections.including(ctx);
   }
 
-  /**
-   * Evaluates the {@code excluding()} operation.
-   *
-   * <p>Returns a new collection with all occurrences of the argument element removed.
-   *
-   * <p><b>Example:</b> {@code Bag{1,2,2,3}.excluding(2)} → {@code Bag{1,3}}
-   *
-   * @param ctx The excluding operation node
-   * @return A new collection with the element removed
-   */
+  /** Evaluates {@code excluding()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitExcludingOp(OCLParser.ExcludingOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    if (arg.size() != 1) {
-      return error("excluding() requires singleton", ctx);
-    }
-    return receiver.excluding(arg.getElements().get(0));
+  public Value visitExcludingOp(MultiModelOCLParser.ExcludingOpContext ctx) {
+    return collections.excluding(ctx);
   }
 
-  /**
-   * Evaluates the {@code excludes()} operation.
-   *
-   * <p>Returns true if the receiver collection does NOT contain the argument element.
-   *
-   * <p><b>Example:</b> {@code Bag{1,2,3}.excludes(4)} → {@code true}
-   *
-   * @param ctx The excludes operation node
-   * @return A singleton boolean value
-   */
+  /** Evaluates {@code excludes()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitExcludesOp(OCLParser.ExcludesOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    if (arg.size() != 1) {
-      return error("excludes() requires singleton", ctx);
-    }
-    return Value.boolValue(receiver.excludes(arg.getElements().get(0)));
+  public Value visitExcludesOp(MultiModelOCLParser.ExcludesOpContext ctx) {
+    return collections.excludes(ctx);
   }
 
-  /**
-   * Evaluates the {@code union()} operation.
-   *
-   * <p>Returns a new collection containing all elements from both the receiver and argument
-   * collections.
-   *
-   * <p><b>Example:</b> {@code Bag{1,2}.union(Bag{2,3})} → {@code Bag{1,2,2,3}}
-   *
-   * @param ctx The union operation node
-   * @return A new collection with combined elements
-   */
+  /** Evaluates {@code union()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitUnionOp(OCLParser.UnionOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    return receiver.union(arg);
+  public Value visitUnionOp(MultiModelOCLParser.UnionOpContext ctx) {
+    return collections.union(ctx);
   }
 
-  /**
-   * Evaluates the {@code append()} operation.
-   *
-   * <p>Appends an element to the end of an ordered collection. Currently implemented as union.
-   *
-   * <p><b>Example:</b> {@code Sequence{1,2}.append(3)} → {@code Sequence{1,2,3}}
-   *
-   * @param ctx The append operation node
-   * @return A new collection with the element appended
-   */
+  /** Evaluates {@code append()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitAppendOp(OCLParser.AppendOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    return receiver.union(arg);
+  public Value visitAppendOp(MultiModelOCLParser.AppendOpContext ctx) {
+    return collections.append(ctx);
   }
 
-  /**
-   * Evaluates the {@code flatten()} operation.
-   *
-   * <p>Flattens nested collections into a single-level collection.
-   *
-   * <p><b>Example:</b> {@code Bag{Bag{1,2}, Bag{3}}.flatten()} → {@code Bag{1,2,3}}
-   *
-   * @param ctx The flatten operation node
-   * @return A flattened collection
-   */
+  /** Evaluates {@code flatten()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitFlattenOp(OCLParser.FlattenOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    return receiver.flatten();
+  public Value visitFlattenOp(MultiModelOCLParser.FlattenOpContext ctx) {
+    return collections.flatten(ctx);
   }
 
   // ==================== Arithmetic Aggregation Operations ====================
 
-  /**
-   * Evaluates the {@code sum()} operation.
-   *
-   * <p>Returns the sum of all numeric elements. If all elements are integers, returns an Integer;
-   * if any element is Float or Double, returns a Double.
-   *
-   * <p><b>Example:</b> {@code Bag{1,2,3}.sum()} → {@code 6}, {@code Set{1.5,2.5}.sum()} → {@code
-   * 4.0}
-   *
-   * @param ctx The sum operation node
-   * @return A singleton integer or double value
-   */
+  /** Evaluates {@code sum()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitSumOp(OCLParser.SumOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.isEmpty()) {
-      return Value.intValue(0);
-    }
-    boolean hasFloating = false;
-    double sum = 0.0;
-    for (OCLElement elem : receiver.getElements()) {
-      if (!OCLElement.isNumeric(elem)) {
-        return error("sum() requires numeric elements", ctx);
-      }
-      if (elem.tryGetFloat() != null || elem.tryGetDouble() != null) {
-        hasFloating = true;
-      }
-      sum += elem.toDoubleValue();
-    }
-    if (hasFloating) {
-      return Value.doubleValue(sum);
-    }
-    return Value.intValue((int) sum);
+  public Value visitSumOp(MultiModelOCLParser.SumOpContext ctx) {
+    return collections.sum(ctx);
   }
 
-  /**
-   * Evaluates the {@code max()} operation.
-   *
-   * <p>Returns the maximum integer value in the collection, or empty if the collection is empty.
-   *
-   * <p><b>Example:</b> {@code Bag{1,5,3}.max()} → {@code 5}
-   *
-   * @param ctx The max operation node
-   * @return A singleton integer value, or empty
-   */
+  /** Evaluates {@code max()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitMaxOp(OCLParser.MaxOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.isEmpty()) {
-      return Value.empty(Type.INTEGER);
-    }
-
-    // Unwrap nested collections/singletons to get primitive values
-    List<OCLElement> elements =
-        receiver.getElements().stream()
-            .map(
-                e ->
-                    e instanceof OCLElement.NestedCollection nc
-                        ? (nc.value().getElements().isEmpty() ? e : nc.value().getElements().get(0))
-                        : e)
-            .toList();
-
-    boolean hasReal =
-        elements.stream()
-            .anyMatch(
-                e -> e instanceof OCLElement.DoubleValue || e instanceof OCLElement.FloatValue);
-    double max = Double.NEGATIVE_INFINITY;
-    for (OCLElement elem : elements) {
-      if (!OCLElement.isNumeric(elem)) {
-        return error("max() requires numeric elements", ctx);
-      }
-      double val = elem.toDoubleValue();
-      if (val > max) max = val;
-    }
-    boolean allInt = elements.stream().allMatch(e -> e instanceof OCLElement.IntValue);
-    return allInt ? Value.intValue((int) max) : Value.doubleValue(max);
+  public Value visitMaxOp(MultiModelOCLParser.MaxOpContext ctx) {
+    return collections.max(ctx);
   }
 
-  /**
-   * Evaluates the {@code min()} operation.
-   *
-   * <p>Returns the minimum integer value in the collection, or empty if the collection is empty.
-   *
-   * <p><b>Example:</b> {@code Bag{1,5,3}.min()} → {@code 1}
-   *
-   * @param ctx The min operation node
-   * @return A singleton integer value, or empty
-   */
+  /** Evaluates {@code min()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitMinOp(OCLParser.MinOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.isEmpty()) {
-      return Value.empty(Type.INTEGER);
-    }
-
-    // Unwrap nested collections/singletons to get primitive values
-    List<OCLElement> elements =
-        receiver.getElements().stream()
-            .map(
-                e ->
-                    e instanceof OCLElement.NestedCollection nc
-                        ? (nc.value().getElements().isEmpty() ? e : nc.value().getElements().get(0))
-                        : e)
-            .toList();
-
-    boolean hasReal =
-        elements.stream()
-            .anyMatch(
-                e -> e instanceof OCLElement.DoubleValue || e instanceof OCLElement.FloatValue);
-
-    double min = Double.POSITIVE_INFINITY;
-    for (OCLElement elem : elements) {
-      if (!OCLElement.isNumeric(elem)) {
-        return error("min() requires numeric elements", ctx);
-      }
-      double val = elem.toDoubleValue();
-      if (val < min) min = val;
-    }
-
-    boolean allInt = elements.stream().allMatch(e -> e instanceof OCLElement.IntValue);
-    return allInt ? Value.intValue((int) min) : Value.doubleValue(min);
+  public Value visitMinOp(MultiModelOCLParser.MinOpContext ctx) {
+    return collections.min(ctx);
   }
 
-  /**
-   * Evaluates the {@code avg()} operation.
-   *
-   * <p>Returns the arithmetic mean of all elements as a Double. Supports Integer, Float, and Double
-   * element types. Uses double arithmetic to avoid integer division truncation.
-   *
-   * <p><b>Example:</b> {@code Sequence{1,2,3,4}.avg()} → {@code 2.5}
-   *
-   * @param ctx The avg operation node
-   * @return A singleton Double value, or empty if the collection is empty
-   */
+  /** Evaluates {@code avg()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitAvgOp(OCLParser.AvgOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.isEmpty()) {
-      return Value.empty(Type.DOUBLE);
-    }
-    double sum = 0.0;
-    for (OCLElement elem : receiver.getElements()) {
-      if (!OCLElement.isNumeric(elem)) {
-        return error("avg() requires numeric elements", ctx);
-      }
-      sum += elem.toDoubleValue();
-    }
-    return Value.doubleValue(sum / receiver.size());
+  public Value visitAvgOp(MultiModelOCLParser.AvgOpContext ctx) {
+    return collections.avg(ctx);
   }
 
-  /**
-   * Evaluates the {@code abs()} operation.
-   *
-   * <p>Returns the absolute value of each element. Supports Integer, Float, and Double receivers.
-   *
-   * <p><b>Example:</b> {@code (-3).abs()} → {@code 3}, {@code (-2.5).abs()} → {@code 2.5}
-   *
-   * @param ctx The abs operation node
-   * @return A collection with absolute values
-   */
+  /** Evaluates {@code abs()}; see {@link NumericOperationEvaluation}. */
   @Override
-  public Value visitAbsOp(OCLParser.AbsOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<OCLElement> results = new ArrayList<>();
-    for (OCLElement elem : receiver.getElements()) {
-      if (elem.tryGetInt() != null) {
-        results.add(new OCLElement.IntValue(Math.abs(elem.tryGetInt())));
-      } else if (elem.tryGetFloat() != null) {
-        results.add(new OCLElement.FloatValue(Math.abs(elem.tryGetFloat())));
-      } else if (elem.tryGetDouble() != null) {
-        results.add(new OCLElement.DoubleValue(Math.abs(elem.tryGetDouble())));
-      } else {
-        return error("abs() requires a numeric value", ctx);
-      }
-    }
-    return Value.of(results, receiver.getRuntimeType());
+  public Value visitAbsOp(MultiModelOCLParser.AbsOpContext ctx) {
+    return numerics.abs(ctx);
   }
 
-  /**
-   * Evaluates the {@code floor()} operation.
-   *
-   * <p>For integers, this is a no-op. For Float and Double, applies {@link Math#floor}.
-   *
-   * <p><b>Example:</b> {@code 2.7.floor()} → {@code 2.0}, {@code 5.floor()} → {@code 5}
-   *
-   * @param ctx The floor operation node
-   * @return A collection with floored values
-   */
+  /** Evaluates {@code floor()}; see {@link NumericOperationEvaluation}. */
   @Override
-  public Value visitFloorOp(OCLParser.FloorOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<OCLElement> results = new ArrayList<>();
-    for (OCLElement elem : receiver.getElements()) {
-      if (elem.tryGetInt() != null) {
-        results.add(elem); // no-op for integers
-      } else if (elem.tryGetFloat() != null) {
-        results.add(new OCLElement.DoubleValue(Math.floor(elem.tryGetFloat())));
-      } else if (elem.tryGetDouble() != null) {
-        results.add(new OCLElement.DoubleValue(Math.floor(elem.tryGetDouble())));
-      } else {
-        return error("floor() requires a numeric value", ctx);
-      }
-    }
-    return Value.of(results, receiver.getRuntimeType());
+  public Value visitFloorOp(MultiModelOCLParser.FloorOpContext ctx) {
+    return numerics.floor(ctx);
   }
 
-  /**
-   * Evaluates the {@code ceil()} operation.
-   *
-   * <p>For integers, this is a no-op. For Float and Double, applies {@link Math#ceil}.
-   *
-   * <p><b>Example:</b> {@code 2.3.ceil()} → {@code 3.0}, {@code 5.ceil()} → {@code 5}
-   *
-   * @param ctx The ceil operation node
-   * @return A collection with ceiled values
-   */
+  /** Evaluates {@code ceil()}; see {@link NumericOperationEvaluation}. */
   @Override
-  public Value visitCeilOp(OCLParser.CeilOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<OCLElement> results = new ArrayList<>();
-    for (OCLElement elem : receiver.getElements()) {
-      if (elem.tryGetInt() != null) {
-        results.add(elem); // no-op for integers
-      } else if (elem.tryGetFloat() != null) {
-        results.add(new OCLElement.DoubleValue(Math.ceil(elem.tryGetFloat())));
-      } else if (elem.tryGetDouble() != null) {
-        results.add(new OCLElement.DoubleValue(Math.ceil(elem.tryGetDouble())));
-      } else {
-        return error("ceil() requires a numeric value", ctx);
-      }
-    }
-    return Value.of(results, receiver.getRuntimeType());
+  public Value visitCeilOp(MultiModelOCLParser.CeilOpContext ctx) {
+    return numerics.ceil(ctx);
   }
 
-  /**
-   * Evaluates the {@code round()} operation.
-   *
-   * <p>For integers, this is a no-op. For Float and Double, rounds to the nearest integer using
-   * "round half up" semantics ({@link Math#round}).
-   *
-   * <p><b>Example:</b> {@code 2.5.round()} → {@code 3.0}, {@code 2.4.round()} → {@code 2.0}
-   *
-   * @param ctx The round operation node
-   * @return A collection with rounded values
-   */
+  /** Evaluates {@code round()}; see {@link NumericOperationEvaluation}. */
   @Override
-  public Value visitRoundOp(OCLParser.RoundOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<OCLElement> results = new ArrayList<>();
-    for (OCLElement elem : receiver.getElements()) {
-      if (elem.tryGetInt() != null) {
-        results.add(elem); // no-op for integers
-      } else if (elem.tryGetFloat() != null) {
-        results.add(new OCLElement.DoubleValue((double) Math.round(elem.tryGetFloat())));
-      } else if (elem.tryGetDouble() != null) {
-        results.add(new OCLElement.DoubleValue((double) Math.round(elem.tryGetDouble())));
-      } else {
-        return error("round() requires a numeric value", ctx);
-      }
-    }
-    return Value.of(results, receiver.getRuntimeType());
+  public Value visitRoundOp(MultiModelOCLParser.RoundOpContext ctx) {
+    return numerics.round(ctx);
   }
 
   // ==================== String Operations ====================
 
-  /**
-   * Evaluates the {@code length()} operation on a String receiver.
-   *
-   * <p>Expects a singleton receiver containing a {@code String} value. Returns the number of
-   * characters in the string as an {@code INTEGER} singleton.
-   *
-   * @param ctx the parse tree node for the {@code length()} operation
-   * @return a singleton {@code INTEGER} value representing the string length, or an error value if
-   *     the receiver is not a singleton {@code String}
-   */
+  /** Evaluates {@code length()}; see {@link StringOperationEvaluation}. */
   @Override
-  public Value visitLengthOp(OCLParser.LengthOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.size() == 1) {
-      String str = receiver.getElements().get(0).tryGetString();
-      if (str != null) {
-        return Value.intValue(str.length());
-      }
-    }
-    return error("length() requires String receiver", ctx);
+  public Value visitLengthOp(MultiModelOCLParser.LengthOpContext ctx) {
+    return strings.length(ctx);
   }
 
-  /**
-   * Evaluates the {@code concat()} operation.
-   *
-   * <p>Concatenates two strings together.
-   *
-   * <p><b>Example:</b> {@code 'Hello'.concat(' World')} → {@code 'Hello World'}
-   *
-   * @param ctx The concat operation node
-   * @return A singleton string value
-   */
+  /** Evaluates {@code concat()}; see {@link StringOperationEvaluation}. */
   @Override
-  public Value visitConcatOp(OCLParser.ConcatOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.size() != 1) {
-      return error("concat() requires singleton String receiver", ctx);
-    }
-
-    String str = receiver.getElements().get(0).tryGetString();
-    if (str == null) {
-      return error("concat() requires String receiver", ctx);
-    }
-
-    Value arg = visit(ctx.arg);
-    if (arg.size() != 1) {
-      return error("concat() requires singleton String argument", ctx);
-    }
-
-    String argStr = arg.getElements().get(0).tryGetString();
-    if (argStr == null) {
-      return error("concat() requires String argument", ctx);
-    }
-
-    return Value.stringValue(str + argStr);
+  public Value visitConcatOp(MultiModelOCLParser.ConcatOpContext ctx) {
+    return strings.concat(ctx);
   }
 
-  /**
-   * Evaluates the substring operation on string values.
-   *
-   * <p>Extracts a substring from each string in the receiver collection using 1-based OCL indexing.
-   * The operation takes two integer arguments: start position (inclusive) and end position
-   * (exclusive in Java terms).
-   *
-   * <p>Example: "Hello".substring(2, 4) returns "el" (positions 2-3 in OCL's 1-based indexing)
-   *
-   * @param ctx The substring operation context containing start and end expressions
-   * @return A collection of substring values, empty if arguments are invalid or out of bounds
-   */
+  /** Evaluates {@code substring()}; see {@link StringOperationEvaluation}. */
   @Override
-  public Value visitSubstringOp(OCLParser.SubstringOpContext ctx) {
-    // Get receiver from parent context
-    Value receiver = receiverStack.peek();
-
-    Value startVal = visit(ctx.start);
-    Value endVal = visit(ctx.end);
-
-    if (startVal.isEmpty() || endVal.isEmpty()) {
-      return Value.of(List.of(), Type.STRING);
-    }
-
-    int start = ((OCLElement.IntValue) startVal.getElements().get(0)).value();
-    int end = ((OCLElement.IntValue) endVal.getElements().get(0)).value();
-
-    List<OCLElement> results = new ArrayList<>();
-    for (OCLElement elem : receiver.getElements()) {
-      if (elem instanceof OCLElement.StringValue strVal) {
-        String str = strVal.value();
-        int javaStart = start - 1;
-        int javaEnd = end;
-
-        if (javaStart >= 0 && javaEnd <= str.length() && javaStart < javaEnd) {
-          results.add(new OCLElement.StringValue(str.substring(javaStart, javaEnd)));
-        }
-      }
-    }
-
-    return Value.of(results, Type.STRING);
+  public Value visitSubstringOp(MultiModelOCLParser.SubstringOpContext ctx) {
+    return strings.substring(ctx);
   }
 
-  /**
-   * Evaluates the {@code toUpper()} operation.
-   *
-   * <p>Converts a string to uppercase.
-   *
-   * <p><b>Example:</b> {@code 'hello'.toUpper()} → {@code 'HELLO'}
-   *
-   * @param ctx The toUpper operation node
-   * @return A singleton string value in uppercase
-   */
+  /** Evaluates {@code toUpper()}; see {@link StringOperationEvaluation}. */
   @Override
-  public Value visitToUpperOp(OCLParser.ToUpperOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.size() != 1) {
-      return error("toUpper() requires singleton String receiver", ctx);
-    }
-
-    String str = receiver.getElements().get(0).tryGetString();
-    if (str == null) {
-      return error("toUpper() requires String receiver", ctx);
-    }
-
-    return Value.stringValue(str.toUpperCase());
+  public Value visitToUpperOp(MultiModelOCLParser.ToUpperOpContext ctx) {
+    return strings.toUpper(ctx);
   }
 
-  /**
-   * Evaluates the {@code toLower()} operation.
-   *
-   * <p>Converts a string to lowercase.
-   *
-   * <p><b>Example:</b> {@code 'HELLO'.toLower()} → {@code 'hello'}
-   *
-   * @param ctx The toLower operation node
-   * @return A singleton string value in lowercase
-   */
+  /** Evaluates {@code toLower()}; see {@link StringOperationEvaluation}. */
   @Override
-  public Value visitToLowerOp(OCLParser.ToLowerOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.size() != 1) {
-      return error("toLower() requires singleton String receiver", ctx);
-    }
-
-    String str = receiver.getElements().get(0).tryGetString();
-    if (str == null) {
-      return error("toLower() requires String receiver", ctx);
-    }
-
-    return Value.stringValue(str.toLowerCase());
+  public Value visitToLowerOp(MultiModelOCLParser.ToLowerOpContext ctx) {
+    return strings.toLower(ctx);
   }
 
-  /**
-   * Evaluates the {@code indexOf()} operation.
-   *
-   * <p>Returns the 1-based index of the first occurrence of a substring, or 0 if not found.
-   *
-   * <p><b>Example:</b> {@code 'hello'.indexOf('ll')} → {@code 3}
-   *
-   * @param ctx The indexOf operation node
-   * @return A singleton integer value (1-based index, or 0 if not found)
-   */
+  /** Evaluates {@code indexOf()}; see {@link StringOperationEvaluation}. */
   @Override
-  public Value visitIndexOfOp(OCLParser.IndexOfOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.size() != 1) {
-      return error("indexOf() requires singleton String receiver", ctx);
-    }
-
-    String str = receiver.getElements().get(0).tryGetString();
-    if (str == null) {
-      return error("indexOf() requires String receiver", ctx);
-    }
-
-    Value arg = visit(ctx.arg);
-    if (arg.size() != 1) {
-      return error("indexOf() requires singleton String argument", ctx);
-    }
-
-    String searchStr = arg.getElements().get(0).tryGetString();
-    if (searchStr == null) {
-      return error("indexOf() requires String argument", ctx);
-    }
-
-    // Convert Java's 0-based index to OCL's 1-based index
-    int javaIndex = str.indexOf(searchStr);
-    int oclIndex = (javaIndex == -1) ? 0 : javaIndex + 1;
-    return Value.intValue(oclIndex);
+  public Value visitIndexOfOp(MultiModelOCLParser.IndexOfOpContext ctx) {
+    return strings.indexOf(ctx);
   }
 
-  /**
-   * Evaluates the {@code equalsIgnoreCase()} operation.
-   *
-   * <p>Compares two strings ignoring case differences.
-   *
-   * <p><b>Example:</b> {@code 'Hello'.equalsIgnoreCase('HELLO')} → {@code true}
-   *
-   * @param ctx The equalsIgnoreCase operation node
-   * @return A singleton boolean value
-   */
+  /** Evaluates {@code equalsIgnoreCase()}; see {@link StringOperationEvaluation}. */
   @Override
-  public Value visitEqualsIgnoreCaseOp(OCLParser.EqualsIgnoreCaseOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.size() != 1) {
-      return error("equalsIgnoreCase() requires singleton String receiver", ctx);
-    }
-
-    String str = receiver.getElements().get(0).tryGetString();
-    if (str == null) {
-      return error("equalsIgnoreCase() requires String receiver", ctx);
-    }
-
-    Value arg = visit(ctx.arg);
-    if (arg.size() != 1) {
-      return error("equalsIgnoreCase() requires singleton String argument", ctx);
-    }
-
-    String compareStr = arg.getElements().get(0).tryGetString();
-    if (compareStr == null) {
-      return error("equalsIgnoreCase() requires String argument", ctx);
-    }
-
-    return Value.boolValue(str.equalsIgnoreCase(compareStr));
+  public Value visitEqualsIgnoreCaseOp(MultiModelOCLParser.EqualsIgnoreCaseOpContext ctx) {
+    return strings.equalsIgnoreCase(ctx);
   }
 
   // ==================== Iterator Operations ====================
 
-  /**
-   * Evaluates the {@code select()} iterator operation.
-   *
-   * <p>Filters the collection, keeping only elements that satisfy the predicate.
-   *
-   * <p><b>Example:</b> {@code Bag{1,2,3,4}.select(x | x > 2)} → {@code Bag{3,4}}
-   *
-   * @param ctx The select operation node
-   * @return A filtered collection
-   */
+  /** Evaluates {@code select()}; see {@link IteratorOperationEvaluation}. */
   @Override
-  public Value visitSelectOp(OCLParser.SelectOpContext ctx) {
-    Value receiver = receiverStack.peek();
-
-    // Get iterator variables
-    List<String> iterVars = new ArrayList<>();
-    if (ctx.iteratorVars != null) {
-      for (TerminalNode id : ctx.iteratorVarList().ID()) {
-        iterVars.add(id.getText());
-      }
-    }
-
-    if (iterVars.isEmpty()) {
-      return error("select requires at least one iterator variable", ctx);
-    }
-
-    if (iterVars.size() == 1) {
-      return evaluateSelectSingleVar(ctx, receiver, iterVars.get(0));
-    }
-
-    if (iterVars.size() == 2) {
-      return evaluateSelectTwoVars(ctx, receiver, iterVars.get(0), iterVars.get(1));
-    }
-
-    return error("select supports at most 2 iterator variables", ctx);
+  public Value visitSelectOp(MultiModelOCLParser.SelectOpContext ctx) {
+    return iterators.select(ctx);
   }
 
-  /**
-   * Evaluates the {@code one()} iterator operation on a collection receiver.
-   *
-   * <p>Iterates over all elements of the receiver collection, binding each element to the iterator
-   * variable in a fresh local scope, and evaluates the body expression. Returns {@code true} if and
-   * only if exactly one element satisfies the condition.
-   *
-   * <p>Example: {@code employees->one(e | e.age > 60)}
-   *
-   * @param ctx the parse tree node for the {@code one()} operation, including the iterator variable
-   *     list and body expression
-   * @return a singleton {@code BOOLEAN} value — {@code true} if exactly one element satisfies the
-   *     body condition, {@code false} otherwise; or an error value if no iterator variable is
-   *     declared
-   */
+  /** Evaluates {@code one()}; see {@link IteratorOperationEvaluation}. */
   @Override
-  public Value visitOneOp(OCLParser.OneOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<String> iterVars = new ArrayList<>();
-    for (TerminalNode id : ctx.iteratorVarList().ID()) {
-      iterVars.add(id.getText());
-    }
-    if (iterVars.isEmpty()) return error("one requires iterator variable", ctx);
-
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-    try {
-      int count = 0;
-      for (OCLElement elem : receiver.getElements()) {
-        VariableSymbol iterSymbol =
-            new VariableSymbol(iterVars.get(0), iterVarType, iterScope, true);
-        iterSymbol.setValue(new Value(List.of(elem), iterVarType));
-        symbolTable.defineVariable(iterSymbol);
-        Value bodyResult = visit(ctx.body);
-        Boolean condition = bodyResult.getElements().get(0).tryGetBool();
-        if (condition != null && condition) count++;
-      }
-      return Value.boolValue(count == 1);
-    } finally {
-      symbolTable.exitScope();
-    }
+  public Value visitOneOp(MultiModelOCLParser.OneOpContext ctx) {
+    return iterators.one(ctx);
   }
 
-  /**
-   * Evaluates the {@code any()} iterator operation on a collection receiver.
-   *
-   * <p>Iterates over the elements of the receiver collection, binding each element to the iterator
-   * variable in a fresh local scope, and evaluates the body expression. Returns the first element
-   * that satisfies the condition as an {@code Optional} singleton, or an empty value if no element
-   * matches.
-   *
-   * <p>Example: {@code employees->any(e | e.age > 60)}
-   *
-   * @param ctx the parse tree node for the {@code any()} operation, including the iterator variable
-   *     list and body expression
-   * @return an {@code Optional} singleton containing the first matching element, or an empty {@code
-   *     Optional} if no element satisfies the body condition; or an error value if no iterator
-   *     variable is declared
-   */
+  /** Evaluates {@code any()}; see {@link IteratorOperationEvaluation}. */
   @Override
-  public Value visitAnyOp(OCLParser.AnyOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<String> iterVars = new ArrayList<>();
-    for (TerminalNode id : ctx.iteratorVarList().ID()) {
-      iterVars.add(id.getText());
-    }
-    if (iterVars.isEmpty()) return error("any requires iterator variable", ctx);
-
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-    try {
-      for (OCLElement elem : receiver.getElements()) {
-        VariableSymbol iterSymbol =
-            new VariableSymbol(iterVars.get(0), iterVarType, iterScope, true);
-        iterSymbol.setValue(new Value(List.of(elem), iterVarType));
-        symbolTable.defineVariable(iterSymbol);
-        Value bodyResult = visit(ctx.body);
-        Boolean condition = bodyResult.getElements().get(0).tryGetBool();
-        if (condition != null && condition) {
-          return new Value(List.of(elem), Type.optional(elemType));
-        }
-      }
-      return Value.empty(Type.singleton(elemType));
-    } finally {
-      symbolTable.exitScope();
-    }
+  public Value visitAnyOp(MultiModelOCLParser.AnyOpContext ctx) {
+    return iterators.any(ctx);
   }
 
-  /**
-   * Evaluates the {@code isUnique()} iterator operation on a collection receiver.
-   *
-   * <p>Iterates over all elements of the receiver collection, binding each element to the iterator
-   * variable in a fresh local scope, and evaluates the body expression. Returns {@code true} if and
-   * only if all body results are mutually distinct, using {@link OCLElement#semanticEquals} for
-   * value equality.
-   *
-   * <p>Example: {@code employees->isUnique(e | e.employeeId)}
-   *
-   * @param ctx the parse tree node for the {@code isUnique()} operation, including the iterator
-   *     variable list and body expression
-   * @return a singleton {@code BOOLEAN} value — {@code true} if all projected values are distinct,
-   *     {@code false} as soon as a duplicate is detected; or an error value if no iterator variable
-   *     is declared
-   */
+  /** Evaluates {@code isUnique()}; see {@link IteratorOperationEvaluation}. */
   @Override
-  public Value visitIsUniqueOp(OCLParser.IsUniqueOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<String> iterVars = new ArrayList<>();
-    for (TerminalNode id : ctx.iteratorVarList().ID()) {
-      iterVars.add(id.getText());
-    }
-    if (iterVars.isEmpty()) return error("isUnique requires iterator variable", ctx);
-
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-    try {
-      List<Value> seen = new ArrayList<>();
-      for (OCLElement elem : receiver.getElements()) {
-        VariableSymbol iterSymbol =
-            new VariableSymbol(iterVars.get(0), iterVarType, iterScope, true);
-        iterSymbol.setValue(new Value(List.of(elem), iterVarType));
-        symbolTable.defineVariable(iterSymbol);
-        Value bodyResult = visit(ctx.body);
-        for (Value s : seen) {
-          if (s.getElements().size() == bodyResult.getElements().size()) {
-            boolean allEqual = true;
-            for (int i = 0; i < s.getElements().size(); i++) {
-              if (!OCLElement.semanticEquals(
-                  s.getElements().get(i), bodyResult.getElements().get(i))) {
-                allEqual = false;
-                break;
-              }
-            }
-            if (allEqual) return Value.boolValue(false);
-          }
-        }
-        seen.add(bodyResult);
-      }
-      return Value.boolValue(true);
-    } finally {
-      symbolTable.exitScope();
-    }
+  public Value visitIsUniqueOp(MultiModelOCLParser.IsUniqueOpContext ctx) {
+    return iterators.isUnique(ctx);
   }
 
-  /**
-   * Evaluates the {@code sortedBy()} iterator operation on a collection receiver.
-   *
-   * <p>Projects each element of the receiver collection through the body expression to obtain a
-   * sort key, then returns the elements in ascending key order. Key comparison uses {@link
-   * OCLElement#compare}. The result is always an {@code OrderedSet} regardless of the receiver's
-   * collection kind.
-   *
-   * <p>Example: {@code employees->sortedBy(e | e.lastName)}
-   *
-   * @param ctx the parse tree node for the {@code sortedBy()} operation, including the iterator
-   *     variable list and body expression
-   * @return an {@code OrderedSet} containing all receiver elements sorted in ascending order of
-   *     their projected key values; or an error value if no iterator variable is declared
-   */
+  /** Evaluates {@code sortedBy()}; see {@link IteratorOperationEvaluation}. */
   @Override
-  public Value visitSortedByOp(OCLParser.SortedByOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<String> iterVars = new ArrayList<>();
-    for (TerminalNode id : ctx.iteratorVarList().ID()) {
-      iterVars.add(id.getText());
-    }
-    if (iterVars.isEmpty()) return error("sortedBy requires iterator variable", ctx);
-
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-
-    List<OCLElement> elements = new ArrayList<>(receiver.getElements());
-    List<Value> keys = new ArrayList<>();
-
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-    try {
-      for (OCLElement elem : elements) {
-        VariableSymbol iterSymbol =
-            new VariableSymbol(iterVars.get(0), iterVarType, iterScope, true);
-        iterSymbol.setValue(new Value(List.of(elem), iterVarType));
-        symbolTable.defineVariable(iterSymbol);
-        keys.add(visit(ctx.body));
-      }
-    } finally {
-      symbolTable.exitScope();
-    }
-
-    List<Integer> indices = new ArrayList<>();
-    for (int i = 0; i < elements.size(); i++) indices.add(i);
-    indices.sort(
-        (a, b) -> {
-          OCLElement ka = keys.get(a).getElements().get(0);
-          OCLElement kb = keys.get(b).getElements().get(0);
-          return OCLElement.compare(ka, kb);
-        });
-
-    List<OCLElement> sorted = new ArrayList<>();
-    for (int i : indices) sorted.add(elements.get(i));
-    return Value.of(sorted, Type.orderedSet(elemType));
+  public Value visitSortedByOp(MultiModelOCLParser.SortedByOpContext ctx) {
+    return iterators.sortedBy(ctx);
   }
 
-  /**
-   * Evaluates the {@code collectNested()} iterator operation on a collection receiver.
-   *
-   * <p>Projects each element of the receiver collection through the body expression and wraps each
-   * result as a {@link OCLElement.NestedCollection}, preserving the collection structure of each
-   * projected value rather than flattening it. This distinguishes {@code collectNested()} from
-   * {@code collect()}, which flattens one level. The result is always a {@code Bag}.
-   *
-   * <p>Example: {@code teams->collectNested(t | t.members)}
-   *
-   * @param ctx the parse tree node for the {@code collectNested()} operation, including the
-   *     iterator variable list and body expression
-   * @return a {@code Bag} of {@link OCLElement.NestedCollection} wrappers, one per receiver
-   *     element, each holding the unevaluated collection produced by the body expression; or an
-   *     error value if no iterator variable is declared
-   */
+  /** Evaluates {@code collectNested()}; see {@link IteratorOperationEvaluation}. */
   @Override
-  public Value visitCollectNestedOp(OCLParser.CollectNestedOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<String> iterVars = new ArrayList<>();
-    for (TerminalNode id : ctx.iteratorVarList().ID()) {
-      iterVars.add(id.getText());
-    }
-    if (iterVars.isEmpty()) return error("collectNested requires iterator variable", ctx);
-
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-    try {
-      List<OCLElement> results = new ArrayList<>();
-      for (OCLElement elem : receiver.getElements()) {
-        VariableSymbol iterSymbol =
-            new VariableSymbol(iterVars.get(0), iterVarType, iterScope, true);
-        iterSymbol.setValue(new Value(List.of(elem), iterVarType));
-        symbolTable.defineVariable(iterSymbol);
-        Value bodyResult = visit(ctx.body);
-        results.add(new OCLElement.NestedCollection(bodyResult));
-      }
-      return Value.of(results, Type.bag(elemType));
-    } finally {
-      symbolTable.exitScope();
-    }
+  public Value visitCollectNestedOp(MultiModelOCLParser.CollectNestedOpContext ctx) {
+    return iterators.collectNested(ctx);
   }
 
-  /**
-   * Evaluates the {@code iterate()} operation on a collection receiver.
-   *
-   * <p>The most general collection iterator, from which all other iterator operations can be
-   * derived. Initializes an accumulator variable to a given seed value, then iterates over each
-   * element of the receiver collection, binding it to the iterator variable and evaluating the body
-   * expression. The body result becomes the new accumulator value after each step. Returns the
-   * final accumulator value.
-   *
-   * <p>Example: {@code numbers->iterate(n; acc : Integer = 0 | acc + n)}
-   *
-   * @param ctx the parse tree node for the {@code iterate()} operation, including the {@link
-   *     OCLParser.IterateVarSpecContext} with iterator variable, accumulator variable, initializer
-   *     expression, and body
-   * @return the final value of the accumulator after all elements have been processed
-   */
+  /** Evaluates {@code iterate()}; see {@link IteratorOperationEvaluation}. */
   @Override
-  public Value visitIterateOp(OCLParser.IterateOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    OCLParser.IterateVarSpecContext varSpec = ctx.iterateVarSpec();
-
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-
-    Value accValue = visit(varSpec.accInit);
-
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-    try {
-      VariableSymbol accSymbol =
-          new VariableSymbol(varSpec.accVar.getText(), accValue.getRuntimeType(), iterScope, false);
-      accSymbol.setValue(accValue);
-      symbolTable.defineVariable(accSymbol);
-
-      for (OCLElement elem : receiver.getElements()) {
-        VariableSymbol iterSymbol =
-            new VariableSymbol(varSpec.iterVar.getText(), iterVarType, iterScope, true);
-        iterSymbol.setValue(new Value(List.of(elem), iterVarType));
-        symbolTable.defineVariable(iterSymbol);
-
-        Value bodyResult = visit(ctx.body);
-        accSymbol.setValue(bodyResult);
-      }
-      return accSymbol.getValue();
-    } finally {
-      symbolTable.exitScope();
-    }
+  public Value visitIterateOp(MultiModelOCLParser.IterateOpContext ctx) {
+    return iterators.iterate(ctx);
   }
 
-  /**
-   * Evaluates the {@code reject()} iterator operation.
-   *
-   * <p>Filters the collection, keeping only elements that do NOT satisfy the predicate.
-   *
-   * <p><b>Example:</b> {@code Bag{1,2,3,4}.reject(x | x > 2)} → {@code Bag{1,2}}
-   *
-   * @param ctx The reject operation node
-   * @return A filtered collection
-   */
+  /** Evaluates {@code reject()}; see {@link IteratorOperationEvaluation}. */
   @Override
-  public Value visitRejectOp(OCLParser.RejectOpContext ctx) {
-    Value receiver = receiverStack.peek();
-
-    // Get iterator variables
-    List<String> iterVars = new ArrayList<>();
-    if (ctx.iteratorVars != null) {
-      for (TerminalNode id : ctx.iteratorVarList().ID()) {
-        iterVars.add(id.getText());
-      }
-    }
-
-    if (iterVars.isEmpty()) {
-      return error("reject requires at least one iterator variable", ctx);
-    }
-
-    if (iterVars.size() == 1) {
-      return evaluateRejectSingleVar(ctx, receiver, iterVars.get(0));
-    }
-
-    if (iterVars.size() == 2) {
-      return evaluateRejectTwoVars(ctx, receiver, iterVars.get(0), iterVars.get(1));
-    }
-
-    return error("reject supports at most 2 iterator variables", ctx);
+  public Value visitRejectOp(MultiModelOCLParser.RejectOpContext ctx) {
+    return iterators.reject(ctx);
   }
 
-  /**
-   * Evaluates the {@code collect()} iterator operation.
-   *
-   * <p>Transforms each element in the collection using the provided expression.
-   *
-   * <p><b>Example:</b> {@code Bag{1,2,3}.collect(x | x * 2)} → {@code Bag{2,4,6}}
-   *
-   * @param ctx The collect operation node
-   * @return A new collection with transformed elements
-   */
+  /** Evaluates {@code closure()}; see {@link IteratorOperationEvaluation#closure}. */
   @Override
-  public Value visitCollectOp(OCLParser.CollectOpContext ctx) {
-    Value receiver = receiverStack.peek();
-
-    // Get iterator variables
-    List<String> iterVars = new ArrayList<>();
-    if (ctx.iteratorVars != null) {
-      for (TerminalNode id : ctx.iteratorVarList().ID()) {
-        iterVars.add(id.getText());
-      }
-    }
-
-    if (iterVars.isEmpty()) {
-      return error("collect requires at least one iterator variable", ctx);
-    }
-
-    if (iterVars.size() == 1) {
-      return evaluateCollectSingleVar(ctx, receiver, iterVars.get(0));
-    }
-
-    if (iterVars.size() == 2) {
-      return evaluateCollectTwoVars(ctx, receiver, iterVars.get(0), iterVars.get(1));
-    }
-
-    return error("collect supports at most 2 iterator variables", ctx);
+  public Value visitClosureOp(MultiModelOCLParser.ClosureOpContext ctx) {
+    return iterators.closure(ctx);
   }
 
-  /**
-   * Evaluates the {@code forAll()} iterator operation.
-   *
-   * <p>Returns true if the predicate holds for ALL elements in the collection. Short-circuits on
-   * first false.
-   *
-   * <p><b>Example:</b> {@code Bag{2,4,6}.forAll(x | x > 0)} → {@code true}
-   *
-   * @param ctx The forAll operation node
-   * @return A singleton boolean value
-   */
+  /** Evaluates {@code collect()}; see {@link IteratorOperationEvaluation}. */
   @Override
-  public Value visitForAllOp(OCLParser.ForAllOpContext ctx) {
-    Value receiver = receiverStack.peek();
-
-    // Get iterator variables
-    List<String> iterVars = new ArrayList<>();
-    if (ctx.iteratorVars != null) {
-      for (TerminalNode id : ctx.iteratorVarList().ID()) {
-        iterVars.add(id.getText());
-      }
-    }
-
-    if (iterVars.isEmpty()) {
-      return error("forAll requires at least one iterator variable", ctx);
-    }
-
-    if (iterVars.size() == 1) {
-      return evaluateForAllSingleVar(ctx, receiver, iterVars.get(0));
-    }
-
-    if (iterVars.size() == 2) {
-      return evaluateForAllTwoVars(ctx, receiver, iterVars.get(0), iterVars.get(1));
-    }
-
-    return error("forAll supports at most 2 iterator variables", ctx);
+  public Value visitCollectOp(MultiModelOCLParser.CollectOpContext ctx) {
+    return iterators.collect(ctx);
   }
 
-  /**
-   * Evaluates the {@code exists()} iterator operation.
-   *
-   * <p>Returns true if the predicate holds for AT LEAST ONE element in the collection.
-   * Short-circuits on first true.
-   *
-   * <p><b>Example:</b> {@code Bag{1,2,3}.exists(x | x > 2)} → {@code true}
-   *
-   * @param ctx The exists operation node
-   * @return A singleton boolean value
-   */
+  /** Evaluates {@code forAll()}; see {@link IteratorOperationEvaluation}. */
   @Override
-  public Value visitExistsOp(OCLParser.ExistsOpContext ctx) {
-    Value receiver = receiverStack.peek();
-
-    // Get iterator variables
-    List<String> iterVars = new ArrayList<>();
-    if (ctx.iteratorVars != null) {
-      for (TerminalNode id : ctx.iteratorVarList().ID()) {
-        iterVars.add(id.getText());
-      }
-    }
-
-    if (iterVars.isEmpty()) {
-      return error("select requires at least one iterator variable", ctx);
-    }
-
-    if (iterVars.size() == 1) {
-      return evaluateExistsSingleVar(ctx, receiver, iterVars.get(0));
-    }
-
-    if (iterVars.size() == 2) {
-      return evaluateExistsTwoVars(ctx, receiver, iterVars.get(0), iterVars.get(1));
-    }
-
-    return error("select supports at most 2 iterator variables", ctx);
+  public Value visitForAllOp(MultiModelOCLParser.ForAllOpContext ctx) {
+    return iterators.forAll(ctx);
   }
 
-  /**
-   * Evaluates the {@code oclAsType()} operation.
-   *
-   * <p>Type cast operation that preserves the multiplicity semantics. The nodeTypes entry for this
-   * node is now ¡targetType! (Singleton) after the TypeCheckVisitor fix — so we must unwrap through
-   * isSingleton() as well as isCollection() to reach the bare MetaclassType.
-   *
-   * <p>Guard against infinite unwrapping: bare types return {@code this} from {@code
-   * getElementType()}, so we stop as soon as the element type is the same object as the current
-   * type.
-   *
-   * @param ctx The oclAsType operation node
-   * @return The receiver elements re-wrapped with the target element type
-   */
+  /** Evaluates {@code exists()}; see {@link IteratorOperationEvaluation}. */
   @Override
-  public Value visitOclAsTypeOp(OCLParser.OclAsTypeOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Type targetType = nodeTypes.get(ctx);
+  public Value visitExistsOp(MultiModelOCLParser.ExistsOpContext ctx) {
+    return iterators.exists(ctx);
+  }
 
-    if (targetType == null) {
-      return error("Cannot resolve target type in oclAsType", ctx);
-    }
-
-    // Unwrap to the bare member type: handles both {cad::Box} and !cad::Box!
-    // nodeTypes now stores !cad::Box! for singleton receivers (TypeCheckVisitor
-    // fix).
-    // Guard: bare types return `this` from getElementType() — stop when no
-    // progress.
-    Type targetElemType = targetType;
-    while ((targetElemType.isCollection() || targetElemType.isSingleton())
-        && targetElemType.getElementType() != targetElemType) {
-      targetElemType = targetElemType.getElementType();
-    }
-
-    // Primitive type cast: re-annotate with target element type, preserve
-    // collection kind
-    if (!targetElemType.isMetaclassType()) {
-      Type resultType = preserveCollectionKind(receiver.getRuntimeType(), targetElemType);
-      return Value.of(receiver.getElements(), resultType);
-    }
-
-    // Metaclass cast: validate each element via EMF inheritance
-    EClass targetEClass = targetElemType.getEClass();
-    List<OCLElement> results = new ArrayList<>();
-
-    for (OCLElement elem : receiver.getElements()) {
-      if (elem instanceof OCLElement.MetaclassValue mv) {
-        EClass elemEClass = mv.instance().eClass();
-        if (targetEClass.isSuperTypeOf(elemEClass) || elemEClass.equals(targetEClass)) {
-          results.add(new OCLElement.CastedMetaclassValue(mv.instance(), targetEClass));
-        } else {
-          return error(
-              "oclAsType: cannot cast " + elemEClass.getName() + " to " + targetEClass.getName(),
-              ctx);
-        }
-      } else if (elem instanceof OCLElement.CastedMetaclassValue cmv) {
-        // Already casted — re-validate against new target
-        EClass elemEClass = cmv.instance().eClass();
-        if (targetEClass.isSuperTypeOf(elemEClass) || elemEClass.equals(targetEClass)) {
-          results.add(new OCLElement.CastedMetaclassValue(cmv.instance(), targetEClass));
-        } else {
-          return error(
-              "oclAsType: cannot cast " + elemEClass.getName() + " to " + targetEClass.getName(),
-              ctx);
-        }
-      } else {
-        return error("oclAsType: element is not a metaclass instance", ctx);
-      }
-    }
-
-    // Result type: singleton if receiver was singleton or bare metaclass,
-    // collection otherwise
-    Type resultType;
-    if (receiver.getRuntimeType().isSingleton() || !receiver.getRuntimeType().isCollection()) {
-      resultType = Type.singleton(targetElemType);
-    } else {
-      resultType = preserveCollectionKind(receiver.getRuntimeType(), targetElemType);
-    }
-    return Value.of(results, resultType);
+  /** Evaluates {@code oclAsType(T)}. See {@link MetamodelOperationEvaluation#asType}. */
+  @Override
+  public Value visitOclAsTypeOp(MultiModelOCLParser.OclAsTypeOpContext ctx) {
+    return metamodelOperations.asType(ctx);
   }
 
   /**
@@ -1750,10 +894,10 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return The value bound to the variable, or empty optional for {@code null}
    */
   @Override
-  public Value visitVariableExpCS(OCLParser.VariableExpCSContext ctx) {
+  public Value visitVariableExpCS(MultiModelOCLParser.VariableExpCSContext ctx) {
     String varName = ctx.varName.getText();
 
-    // null is the empty optional ?Any? = []
+    // null is not valid in OCL# — type checker already prevents reaching this
     if (varName.equals("null")) {
       return Value.empty(Type.optional(Type.ANY));
     }
@@ -1764,765 +908,84 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
       return Value.empty(Type.ERROR);
     }
 
-    Value value = varSymbol.getValue();
+    Value value = environment.valueOf(varSymbol);
     if (value == null) {
-      return error("Variable '" + varName + "' has no value", ctx);
+      return Value.empty(Type.ANY);
     }
 
     return value;
   }
 
   /**
-   * Evaluates forAll operation with a single iterator variable.
+   * Restores {@code symbolTable}'s current scope to {@code enteredScope}'s enclosing scope,
+   * explicitly — <b>not</b> via the symbol table's own {@code exitScope()}, which ascends from
+   * whatever scope happens to be current rather than from {@code enteredScope} specifically.
    *
-   * <p>In each iterated element is a singleton ¡T!, so the iterator variable is bound with Value
-   * type singleton(elemType) to match the TypeCheckVisitor's normalizeToSingleton() treatment of
-   * iterator variables.
+   * <p>That distinction is load-bearing once lazy {@link Value}s are involved: evaluating a body
+   * expression while {@code enteredScope} is current can itself force materialization of an
+   * <em>outer</em>, already-existing lazy {@code Value} (e.g. a {@code let}-bound variable, or an
+   * enclosing iterator variable's collection) whose own scope has nothing to do with {@code
+   * enteredScope}. Draining that outer value enters/exits <em>its</em> scope internally, leaving
+   * {@code symbolTable}'s current scope pointing at some ancestor of {@code enteredScope} by the
+   * time control returns here — the plain, argument-less {@code exitScope()} would then ascend from
+   * that wrong place instead of from {@code enteredScope}. Since a {@link LocalScope}'s parent is
+   * fixed at construction (see {@link LocalScope#getEnclosingScope()}), going there directly is
+   * always correct regardless of any such drift.
    *
-   * @param ctx Parser context for forAll operation
-   * @param receiver Collection to check
-   * @param iterVar Name of iterator variable to bind
-   * @return Singleton Boolean: true if all elements satisfy predicate, false if any fails
+   * @param enteredScope the exact scope object that was entered and is now being left
    */
-  private Value evaluateForAllSingleVar(
-      OCLParser.ForAllOpContext ctx, Value receiver, String iterVar) {
-    Type elemType = receiver.getRuntimeType().getElementType();
-    // each iterated element is ¡T! — wrap to singleton so the variable type
-    // matches what TypeCheckVisitor registered via normalizeToSingleton()
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-
-    try {
-      for (OCLElement elem : receiver.getElements()) {
-        // Bind current element as singleton ¡T! value
-        VariableSymbol iterSymbol = new VariableSymbol(iterVar, iterVarType, iterScope, true);
-        iterSymbol.setValue(new Value(List.of(elem), iterVarType));
-        symbolTable.defineVariable(iterSymbol);
-
-        Value bodyResult = visit(ctx.body);
-        if (bodyResult.size() != 1) {
-          return error("forAll predicate must return singleton Boolean", ctx);
-        }
-
-        Boolean condition = bodyResult.getElements().get(0).tryGetBool();
-        if (condition == null) {
-          return error("forAll predicate must return Boolean", ctx);
-        }
-
-        // Short-circuit on first false result
-        if (!condition) {
-          return Value.boolValue(false);
-        }
-      }
-      return Value.boolValue(true);
-    } finally {
-      symbolTable.exitScope();
-    }
-  }
-
-  /**
-   * Evaluates forAll operation with two iterator variables (Cartesian product).
-   *
-   * <p>Iterator variables are bound as singleton ¡T! per semantics.
-   *
-   * @param ctx Parser context for forAll operation
-   * @param receiver Collection to iterate over
-   * @param var1 Name of first iterator variable
-   * @param var2 Name of second iterator variable
-   * @return Singleton Boolean: true if predicate holds for all pairs, false if any pair fails
-   */
-  private Value evaluateForAllTwoVars(
-      OCLParser.ForAllOpContext ctx, Value receiver, String var1, String var2) {
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-
-    try {
-      List<OCLElement> elements = receiver.getElements();
-
-      for (OCLElement elem1 : elements) {
-        for (OCLElement elem2 : elements) {
-          // Bind both iterator variables as singletons ¡T!
-          VariableSymbol var1Symbol = new VariableSymbol(var1, iterVarType, iterScope, true);
-          var1Symbol.setValue(new Value(List.of(elem1), iterVarType));
-          symbolTable.defineVariable(var1Symbol);
-
-          VariableSymbol var2Symbol = new VariableSymbol(var2, iterVarType, iterScope, true);
-          var2Symbol.setValue(new Value(List.of(elem2), iterVarType));
-          symbolTable.defineVariable(var2Symbol);
-
-          Value bodyResult = visit(ctx.body);
-          if (bodyResult.size() != 1) {
-            return error("forAll predicate must return singleton Boolean", ctx);
-          }
-
-          Boolean condition = bodyResult.getElements().get(0).tryGetBool();
-          if (condition == null) {
-            return error("forAll predicate must return Boolean", ctx);
-          }
-
-          // Short-circuit on first false result
-          if (!condition) {
-            return Value.boolValue(false);
-          }
-        }
-      }
-      return Value.boolValue(true);
-    } finally {
-      symbolTable.exitScope();
-    }
-  }
-
-  /**
-   * Evaluates select operation with a single iterator variable.
-   *
-   * <p>Iterator variable is bound as singleton ¡T! per semantics.
-   *
-   * @param ctx Parser context for select operation
-   * @param receiver Collection to filter
-   * @param iterVar Name of iterator variable to bind
-   * @return Collection of elements satisfying the predicate
-   */
-  private Value evaluateSelectSingleVar(
-      OCLParser.SelectOpContext ctx, Value receiver, String iterVar) {
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-
-    try {
-      List<OCLElement> results = new ArrayList<>();
-      for (OCLElement elem : receiver.getElements()) {}
-      for (OCLElement elem : receiver.getElements()) {
-        // Bind current element as singleton ¡T!
-        VariableSymbol iterSymbol = new VariableSymbol(iterVar, iterVarType, iterScope, true);
-        iterSymbol.setValue(new Value(List.of(elem), iterVarType));
-        symbolTable.defineVariable(iterSymbol);
-
-        Value bodyResult = visit(ctx.body);
-        if (bodyResult.size() != 1) {
-          return error("select predicate must return singleton Boolean", ctx);
-        }
-
-        Boolean condition = bodyResult.getElements().get(0).tryGetBool();
-
-        if (condition == null) {
-          return error("select predicate must return Boolean", ctx);
-        }
-
-        if (condition) {
-          results.add(elem);
-        }
-      }
-      return Value.of(results, receiver.getRuntimeType());
-    } finally {
-      symbolTable.exitScope();
-    }
-  }
-
-  /**
-   * Evaluates select operation with two iterator variables (Cartesian product).
-   *
-   * <p>Iterator variables are bound as singleton ¡T! per semantics.
-   *
-   * @param ctx Parser context for select operation
-   * @param receiver Collection to iterate over
-   * @param var1 Name of first iterator variable
-   * @param var2 Name of second iterator variable
-   * @return Collection containing both elements of each matching pair
-   */
-  private Value evaluateSelectTwoVars(
-      OCLParser.SelectOpContext ctx, Value receiver, String var1, String var2) {
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-
-    try {
-      List<OCLElement> results = new ArrayList<>();
-      List<OCLElement> elements = receiver.getElements();
-
-      for (OCLElement elem1 : elements) {
-        for (OCLElement elem2 : elements) {
-          // Bind both iterator variables as singletons ¡T!
-          VariableSymbol var1Symbol = new VariableSymbol(var1, iterVarType, iterScope, true);
-          var1Symbol.setValue(new Value(List.of(elem1), iterVarType));
-          symbolTable.defineVariable(var1Symbol);
-
-          VariableSymbol var2Symbol = new VariableSymbol(var2, iterVarType, iterScope, true);
-          var2Symbol.setValue(new Value(List.of(elem2), iterVarType));
-          symbolTable.defineVariable(var2Symbol);
-
-          Value bodyResult = visit(ctx.body);
-          if (bodyResult.size() != 1) {
-            return error("select predicate must return singleton Boolean", ctx);
-          }
-
-          Boolean condition = bodyResult.getElements().get(0).tryGetBool();
-          if (condition == null) {
-            return error("select predicate must return Boolean", ctx);
-          }
-
-          if (condition) {
-            results.add(elem1);
-            results.add(elem2);
-          }
-        }
-      }
-      return Value.of(results, receiver.getRuntimeType());
-
-    } finally {
-      symbolTable.exitScope();
-    }
-  }
-
-  /**
-   * Evaluates reject operation with a single iterator variable.
-   *
-   * <p>Iterator variable is bound as singleton ¡T! per semantics.
-   *
-   * @param ctx Parser context for reject operation
-   * @param receiver Collection to filter
-   * @param iterVar Name of iterator variable to bind
-   * @return Collection of elements NOT satisfying the predicate
-   */
-  private Value evaluateRejectSingleVar(
-      OCLParser.RejectOpContext ctx, Value receiver, String iterVar) {
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-
-    try {
-      List<OCLElement> results = new ArrayList<>();
-      for (OCLElement elem : receiver.getElements()) {
-        // Bind current element as singleton ¡T!
-        VariableSymbol iterSymbol = new VariableSymbol(iterVar, iterVarType, iterScope, true);
-        iterSymbol.setValue(new Value(List.of(elem), iterVarType));
-        symbolTable.defineVariable(iterSymbol);
-
-        Value bodyResult = visit(ctx.body);
-        if (bodyResult.size() != 1) {
-          return error("reject predicate must return singleton Boolean", ctx);
-        }
-
-        Boolean condition = bodyResult.getElements().get(0).tryGetBool();
-        if (condition == null) {
-          return error("reject predicate must return Boolean", ctx);
-        }
-
-        // Collect elements where predicate is false
-        if (!condition) {
-          results.add(elem);
-        }
-      }
-      return Value.of(results, receiver.getRuntimeType());
-    } finally {
-      symbolTable.exitScope();
-    }
-  }
-
-  /**
-   * Evaluates reject operation with two iterator variables (Cartesian product).
-   *
-   * <p>Iterator variables are bound as singleton ¡T! per semantics.
-   *
-   * @param ctx Parser context for reject operation
-   * @param receiver Collection to iterate over
-   * @param var1 Name of first iterator variable
-   * @param var2 Name of second iterator variable
-   * @return Collection containing both elements of each non-matching pair
-   */
-  private Value evaluateRejectTwoVars(
-      OCLParser.RejectOpContext ctx, Value receiver, String var1, String var2) {
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-
-    try {
-      List<OCLElement> results = new ArrayList<>();
-      List<OCLElement> elements = receiver.getElements();
-
-      for (OCLElement elem1 : elements) {
-        for (OCLElement elem2 : elements) {
-          // Bind both iterator variables as singletons ¡T!
-          VariableSymbol var1Symbol = new VariableSymbol(var1, iterVarType, iterScope, true);
-          var1Symbol.setValue(new Value(List.of(elem1), iterVarType));
-          symbolTable.defineVariable(var1Symbol);
-
-          VariableSymbol var2Symbol = new VariableSymbol(var2, iterVarType, iterScope, true);
-          var2Symbol.setValue(new Value(List.of(elem2), iterVarType));
-          symbolTable.defineVariable(var2Symbol);
-
-          Value bodyResult = visit(ctx.body);
-          if (bodyResult.size() != 1) {
-            return error("reject predicate must return singleton Boolean", ctx);
-          }
-
-          Boolean condition = bodyResult.getElements().get(0).tryGetBool();
-          if (condition == null) {
-            return error("reject predicate must return Boolean", ctx);
-          }
-
-          // Add pair if predicate is FALSE
-          if (!condition) {
-            results.add(elem1);
-            results.add(elem2);
-          }
-        }
-      }
-      return Value.of(results, receiver.getRuntimeType());
-    } finally {
-      symbolTable.exitScope();
-    }
-  }
-
-  /**
-   * Evaluates collect operation with a single iterator variable.
-   *
-   * <p>Iterator variable is bound as singleton ¡T! per semantics.
-   *
-   * @param ctx Parser context for collect operation
-   * @param receiver Collection to transform
-   * @param iterVar Name of iterator variable to bind
-   * @return Flattened collection of all transformation results
-   */
-  private Value evaluateCollectSingleVar(
-      OCLParser.CollectOpContext ctx, Value receiver, String iterVar) {
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-
-    try {
-      List<OCLElement> results = new ArrayList<>();
-      for (OCLElement elem : receiver.getElements()) {
-        // Bind current element as singleton ¡T!
-        VariableSymbol iterSymbol = new VariableSymbol(iterVar, iterVarType, iterScope, true);
-        iterSymbol.setValue(new Value(List.of(elem), iterVarType));
-        symbolTable.defineVariable(iterSymbol);
-
-        // Evaluate transformation and flatten all result elements into list
-        Value bodyResult = visit(ctx.body);
-        results.addAll(bodyResult.getElements());
-      }
-      Type resultType = nodeTypes.get(ctx);
-      return Value.of(results, resultType != null ? resultType : Type.set(Type.ANY));
-    } finally {
-      symbolTable.exitScope();
-    }
-  }
-
-  /**
-   * Evaluates collect operation with two iterator variables (Cartesian product).
-   *
-   * <p>Iterator variables are bound as singleton ¡T! per semantics.
-   *
-   * @param ctx Parser context for collect operation
-   * @param receiver Collection to iterate over
-   * @param var1 Name of first iterator variable
-   * @param var2 Name of second iterator variable
-   * @return Flattened collection of all transformation results from each pair
-   */
-  private Value evaluateCollectTwoVars(
-      OCLParser.CollectOpContext ctx, Value receiver, String var1, String var2) {
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-
-    try {
-      List<OCLElement> results = new ArrayList<>();
-      List<OCLElement> elements = receiver.getElements();
-
-      for (OCLElement elem1 : elements) {
-        for (OCLElement elem2 : elements) {
-          // Bind both iterator variables as singletons ¡T!
-          VariableSymbol var1Symbol = new VariableSymbol(var1, iterVarType, iterScope, true);
-          var1Symbol.setValue(new Value(List.of(elem1), iterVarType));
-          symbolTable.defineVariable(var1Symbol);
-
-          VariableSymbol var2Symbol = new VariableSymbol(var2, iterVarType, iterScope, true);
-          var2Symbol.setValue(new Value(List.of(elem2), iterVarType));
-          symbolTable.defineVariable(var2Symbol);
-
-          // Evaluate transformation and flatten into results
-          Value bodyResult = visit(ctx.body);
-          results.addAll(bodyResult.getElements());
-        }
-      }
-      Type resultType = nodeTypes.get(ctx);
-      return Value.of(results, resultType != null ? resultType : Type.set(Type.ANY));
-    } finally {
-      symbolTable.exitScope();
-    }
-  }
-
-  /**
-   * Evaluates exists operation with a single iterator variable.
-   *
-   * <p>Iterator variable is bound as singleton ¡T!.
-   *
-   * @param ctx Parser context for exists operation
-   * @param receiver Collection to iterate over
-   * @param iterVar Name of iterator variable to bind
-   * @return Singleton Boolean: true if any element satisfies predicate, false if none do
-   */
-  private Value evaluateExistsSingleVar(
-      OCLParser.ExistsOpContext ctx, Value receiver, String iterVar) {
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-
-    try {
-      for (OCLElement elem : receiver.getElements()) {
-        // Bind current element as singleton ¡T!
-        VariableSymbol iterSymbol = new VariableSymbol(iterVar, iterVarType, iterScope, true);
-        iterSymbol.setValue(new Value(List.of(elem), iterVarType));
-        symbolTable.defineVariable(iterSymbol);
-
-        Value bodyResult = visit(ctx.body);
-        if (bodyResult.size() != 1) {
-          return error("exists predicate must return singleton Boolean", ctx);
-        }
-
-        Boolean condition = bodyResult.getElements().get(0).tryGetBool();
-        if (condition == null) {
-          return error("exists predicate must return Boolean", ctx);
-        }
-
-        // Short-circuit on first true result
-        if (condition) {
-          return Value.boolValue(true);
-        }
-      }
-      return Value.boolValue(false);
-    } finally {
-      symbolTable.exitScope();
-    }
-  }
-
-  /**
-   * Evaluates exists operation with two iterator variables (Cartesian product).
-   *
-   * <p>Iterator variables are bound as singleton ¡T!.
-   *
-   * @param ctx Parser context for exists operation
-   * @param receiver Collection to iterate over
-   * @param var1 Name of first iterator variable
-   * @param var2 Name of second iterator variable
-   * @return Singleton Boolean: true if any pair satisfies predicate, false if no pairs do
-   */
-  private Value evaluateExistsTwoVars(
-      OCLParser.ExistsOpContext ctx, Value receiver, String var1, String var2) {
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Type iterVarType = Type.singleton(elemType);
-    LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
-    symbolTable.enterScope(iterScope);
-
-    try {
-      List<OCLElement> elements = receiver.getElements();
-
-      for (OCLElement elem1 : elements) {
-        for (OCLElement elem2 : elements) {
-          // Bind both iterator variables as singletons ¡T!
-          VariableSymbol var1Symbol = new VariableSymbol(var1, iterVarType, iterScope, true);
-          var1Symbol.setValue(new Value(List.of(elem1), iterVarType));
-          symbolTable.defineVariable(var1Symbol);
-
-          VariableSymbol var2Symbol = new VariableSymbol(var2, iterVarType, iterScope, true);
-          var2Symbol.setValue(new Value(List.of(elem2), iterVarType));
-          symbolTable.defineVariable(var2Symbol);
-
-          Value bodyResult = visit(ctx.body);
-          if (bodyResult.size() != 1) {
-            return error("exists predicate must return singleton Boolean", ctx);
-          }
-
-          Boolean condition = bodyResult.getElements().get(0).tryGetBool();
-          if (condition == null) {
-            return error("exists predicate must return Boolean", ctx);
-          }
-
-          // Short-circuit on first true result
-          if (condition) {
-            return Value.boolValue(true);
-          }
-        }
-      }
-      return Value.boolValue(false);
-    } finally {
-      symbolTable.exitScope();
-    }
+  private void exitScope(Scope enteredScope) {
+    symbolTable.enterScope(enteredScope.getEnclosingScope());
   }
 
   // ==================== Arithmetic Operations ====================
 
-  /**
-   * Evaluates the {@code includesAll()} operation on a collection receiver.
-   *
-   * <p>Checks whether the receiver collection contains every element of the argument collection,
-   * using {@link Value#includes} for element membership tests.
-   *
-   * <p>Example: {@code bag->includesAll(Set{1, 2, 3})}
-   *
-   * @param ctx the parse tree node for the {@code includesAll()} operation, including the argument
-   *     expression
-   * @return a singleton {@code BOOLEAN} value — {@code true} if every element of the argument
-   *     collection is contained in the receiver, {@code false} as soon as any element is missing
-   */
+  /** Evaluates {@code includesAll()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitIncludesAllOp(OCLParser.IncludesAllOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    for (OCLElement elem : arg.getElements()) {
-      if (!receiver.includes(elem)) {
-        return Value.boolValue(false);
-      }
-    }
-    return Value.boolValue(true);
+  public Value visitIncludesAllOp(MultiModelOCLParser.IncludesAllOpContext ctx) {
+    return collections.includesAll(ctx);
   }
 
-  /**
-   * Evaluates the {@code excludesAll()} operation on a collection receiver.
-   *
-   * <p>Checks whether the receiver collection contains none of the elements of the argument
-   * collection, using {@link Value#includes} for membership tests.
-   *
-   * <p>Example: {@code bag->excludesAll(Set{1, 2, 3})}
-   *
-   * @param ctx the parse tree node for the {@code excludesAll()} operation, including the argument
-   *     expression
-   * @return a singleton {@code BOOLEAN} value — {@code true} if none of the argument's elements are
-   *     contained in the receiver, {@code false} as soon as any argument element is found in the
-   *     receiver
-   */
+  /** Evaluates {@code excludesAll()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitExcludesAllOp(OCLParser.ExcludesAllOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    for (OCLElement elem : arg.getElements()) {
-      if (receiver.includes(elem)) {
-        return Value.boolValue(false);
-      }
-    }
-    return Value.boolValue(true);
+  public Value visitExcludesAllOp(MultiModelOCLParser.ExcludesAllOpContext ctx) {
+    return collections.excludesAll(ctx);
   }
 
-  /**
-   * Evaluates the {@code count()} operation on a collection receiver.
-   *
-   * <p>Counts how many times the given singleton argument occurs in the receiver collection, using
-   * {@link OCLElement#semanticEquals} for element equality.
-   *
-   * <p>Example: {@code Bag{1, 2, 2, 3}->count(2)}
-   *
-   * @param ctx the parse tree node for the {@code count()} operation, including the argument
-   *     expression
-   * @return a singleton {@code INTEGER} value representing the number of occurrences of the
-   *     argument in the receiver collection; or an error value if the argument is not a singleton
-   */
+  /** Evaluates {@code count()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitCountOp(OCLParser.CountOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    if (arg.size() != 1) {
-      return error("count() requires singleton argument", ctx);
-    }
-    OCLElement searchElem = arg.getElements().get(0);
-    int count = 0;
-    for (OCLElement elem : receiver.getElements()) {
-      if (OCLElement.semanticEquals(elem, searchElem)) {
-        count++;
-      }
-    }
-    return Value.intValue(count);
+  public Value visitCountOp(MultiModelOCLParser.CountOpContext ctx) {
+    return collections.count(ctx);
   }
 
-  /**
-   * Evaluates the {@code prepend()} operation on a sequence receiver.
-   *
-   * <p>Inserts the given singleton argument at the front of the receiver collection. The result
-   * type is taken from the type-checker annotation on the node if available, falling back to the
-   * receiver's runtime type. If the result type enforces uniqueness (e.g. {@code OrderedSet}),
-   * duplicates are removed after insertion.
-   *
-   * <p>Example: {@code Sequence{2, 3}->prepend(1)} yields {@code Sequence{1, 2, 3}}
-   *
-   * @param ctx the parse tree node for the {@code prepend()} operation, including the argument
-   *     expression
-   * @return a collection of the same kind as the receiver with the argument prepended as the first
-   *     element, deduplicated if the type requires uniqueness; or an error value if the argument is
-   *     not a singleton
-   */
+  /** Evaluates {@code prepend()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitPrependOp(OCLParser.PrependOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    if (arg.size() != 1) {
-      return error("prepend() requires singleton argument", ctx);
-    }
-    List<OCLElement> elements = new ArrayList<>();
-    elements.add(arg.getElements().get(0));
-    elements.addAll(receiver.getElements());
-    Type resultType = nodeTypes.get(ctx);
-    Value result = Value.of(elements, resultType != null ? resultType : receiver.getRuntimeType());
-    if (result.getRuntimeType().isUnique()) {
-      result = result.removeDuplicates();
-    }
-    return result;
+  public Value visitPrependOp(MultiModelOCLParser.PrependOpContext ctx) {
+    return collections.prepend(ctx);
   }
 
-  /**
-   * Evaluates the {@code insertAt()} operation on a sequence receiver.
-   *
-   * <p>Inserts the given singleton element at the specified 1-based index position into the
-   * receiver collection. Valid index range is {@code [1, size+1]}. The result type is taken from
-   * the type-checker annotation on the node if available, falling back to the receiver's runtime
-   * type. If the result type enforces uniqueness (e.g. {@code OrderedSet}), duplicates are removed
-   * after insertion.
-   *
-   * <p>Example: {@code Sequence{1, 3}->insertAt(2, 2)} yields {@code Sequence{1, 2, 3}}
-   *
-   * @param ctx the parse tree node for the {@code insertAt()} operation, including the index
-   *     expression and the element argument expression
-   * @return a collection of the same kind as the receiver with the argument inserted at the given
-   *     position, deduplicated if the type requires uniqueness; or an error value if the index or
-   *     argument is not a singleton, the index is not an {@code Integer}, or the index is out of
-   *     bounds
-   */
+  /** Evaluates {@code insertAt()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitInsertAtOp(OCLParser.InsertAtOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value indexVal = visit(ctx.index);
-    Value arg = visit(ctx.arg);
-    if (indexVal.size() != 1) {
-      return error("insertAt() requires singleton index", ctx);
-    }
-    Integer index = indexVal.getElements().get(0).tryGetInt();
-    if (index == null) {
-      return error("insertAt() index must be Integer", ctx);
-    }
-    if (arg.size() != 1) {
-      return error("insertAt() requires singleton element", ctx);
-    }
-    if (index < 1 || index > receiver.size() + 1) {
-      return error("insertAt() index out of bounds", ctx);
-    }
-    List<OCLElement> elements = new ArrayList<>(receiver.getElements());
-    elements.add(index - 1, arg.getElements().get(0));
-    Type resultType = nodeTypes.get(ctx);
-    Value result = Value.of(elements, resultType != null ? resultType : receiver.getRuntimeType());
-    if (result.getRuntimeType().isUnique()) {
-      result = result.removeDuplicates();
-    }
-    return result;
+  public Value visitInsertAtOp(MultiModelOCLParser.InsertAtOpContext ctx) {
+    return collections.insertAt(ctx);
   }
 
-  /**
-   * Evaluates the {@code symmetricDifference()} operation on a collection receiver.
-   *
-   * <p>Returns a collection containing all elements that are in either the receiver or the argument
-   * collection, but not in both — i.e. the set-theoretic symmetric difference. Membership is tested
-   * via {@link Value#includes}. The result type is taken from the type-checker annotation on the
-   * node if available, falling back to the receiver's runtime type. If the result type enforces
-   * uniqueness (e.g. {@code Set}), duplicates are removed after construction.
-   *
-   * <p>Example: {@code Set{1, 2, 3}->symmetricDifference(Set{2, 3, 4})} yields {@code Set{1, 4}}
-   *
-   * @param ctx the parse tree node for the {@code symmetricDifference()} operation, including the
-   *     argument expression
-   * @return a collection containing all elements exclusive to either operand, deduplicated if the
-   *     result type requires uniqueness
-   */
+  /** Evaluates {@code symmetricDifference()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitSymmetricDifferenceOp(OCLParser.SymmetricDifferenceOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    List<OCLElement> results = new ArrayList<>();
-    for (OCLElement elem : receiver.getElements()) {
-      if (!arg.includes(elem)) {
-        results.add(elem);
-      }
-    }
-    for (OCLElement elem : arg.getElements()) {
-      if (!receiver.includes(elem)) {
-        results.add(elem);
-      }
-    }
-    Type resultType = nodeTypes.get(ctx);
-    Value result = Value.of(results, resultType != null ? resultType : receiver.getRuntimeType());
-    if (result.getRuntimeType().isUnique()) {
-      result = result.removeDuplicates();
-    }
-    return result;
+  public Value visitSymmetricDifferenceOp(MultiModelOCLParser.SymmetricDifferenceOpContext ctx) {
+    return collections.symmetricDifference(ctx);
   }
 
-  /**
-   * Evaluates the {@code div()} integer division operation.
-   *
-   * <p>Performs truncating integer division of the receiver by the argument. Both operands must be
-   * singleton {@code INTEGER} values and the divisor must be non-zero.
-   *
-   * <p>Example: {@code 7->div(2)} yields {@code 3}
-   *
-   * @param ctx the parse tree node for the {@code div()} operation, including the argument
-   *     expression
-   * @return a singleton {@code INTEGER} value representing the truncated quotient; or an error
-   *     value if either operand is not a singleton {@code Integer}, or the divisor is zero
-   */
+  /** Evaluates {@code div()}; see {@link NumericOperationEvaluation}. */
   @Override
-  public Value visitDivOp(OCLParser.DivOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    if (receiver.size() != 1 || arg.size() != 1) {
-      return error("div() requires singleton operands", ctx);
-    }
-    Integer left = receiver.getElements().get(0).tryGetInt();
-    Integer right = arg.getElements().get(0).tryGetInt();
-    if (left == null || right == null) {
-      return error("div() requires Integer operands", ctx);
-    }
-    if (right == 0) {
-      return error("div() by zero", ctx);
-    }
-    return Value.intValue(left / right);
+  public Value visitDivOp(MultiModelOCLParser.DivOpContext ctx) {
+    return numerics.div(ctx);
   }
 
-  /**
-   * Evaluates the {@code mod()} integer remainder operation.
-   *
-   * <p>Computes the remainder of dividing the receiver by the argument using Java's {@code %}
-   * operator. Both operands must be singleton {@code INTEGER} values. Division by zero yields
-   * {@code 0} rather than an error, consistent with a null-free evaluation strategy.
-   *
-   * <p>Example: {@code 7->mod(3)} yields {@code 1}
-   *
-   * @param ctx the parse tree node for the {@code mod()} operation, including the argument
-   *     expression
-   * @return a singleton {@code INTEGER} value representing the remainder; {@code 0} if the divisor
-   *     is zero; or an error value if either operand is not a singleton {@code Integer}
-   */
+  /** Evaluates {@code mod()}; see {@link NumericOperationEvaluation}. */
   @Override
-  public Value visitModOp(OCLParser.ModOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-    if (receiver.size() != 1 || arg.size() != 1) {
-      return error("mod() requires singleton operands", ctx);
-    }
-    Integer left = receiver.getElements().get(0).tryGetInt();
-    Integer right = arg.getElements().get(0).tryGetInt();
-    if (left == null || right == null) {
-      return error("mod() requires Integer operands", ctx);
-    }
-    if (right == 0) {
-      return Value.intValue(0);
-    }
-    return Value.intValue(left % right);
+  public Value visitModOp(MultiModelOCLParser.ModOpContext ctx) {
+    return numerics.mod(ctx);
   }
 
   /**
@@ -2544,29 +1007,30 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return A singleton numeric value
    */
   @Override
-  public Value visitMultiplicative(OCLParser.MultiplicativeContext ctx) {
+  @SuppressWarnings("java:S3776")
+  public Value visitMultiplicative(MultiModelOCLParser.MultiplicativeContext ctx) {
     Value leftValue = visit(ctx.left);
     Value rightValue = visit(ctx.right);
     String operator = ctx.op.getText();
 
-    if (leftValue.size() != 1 || rightValue.size() != 1) {
-      return error("Arithmetic requires singleton operands", ctx);
+    if (leftValue.isEmpty() || rightValue.isEmpty()) {
+      return Value.empty(Type.INTEGER);
     }
 
     OCLElement leftElem = leftValue.getElements().get(0);
     OCLElement rightElem = rightValue.getElements().get(0);
 
     // ── Integer × Integer ──────────────────────────────────────────────────
-    Integer leftInt = leftElem.tryGetInt();
-    Integer rightInt = rightElem.tryGetInt();
+    Long leftInt = leftElem.tryGetLong();
+    Long rightInt = rightElem.tryGetLong();
     if (leftInt != null && rightInt != null) {
       if (operator.equals("/") && rightInt == 0) {
-        return error("Integer division by zero", ctx);
+        return Value.empty(Type.DOUBLE);
       }
       if (operator.equals("/")) {
         return Value.doubleValue(((double) leftInt) / rightInt);
       }
-      int result = leftInt * rightInt;
+      long result = leftInt * rightInt;
       return Value.intValue(result);
     }
 
@@ -2580,17 +1044,12 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
       if (leftElem instanceof OCLElement.FloatValue && rightElem instanceof OCLElement.FloatValue) {
         return Value.of(
             java.util.List.of(new OCLElement.FloatValue((float) result)),
-            tools.vitruv.multimodelocl.typechecker.Type.FLOAT);
+            tools.vitruv.multimodelocl.types.Type.FLOAT);
       }
       return Value.doubleValue(result);
     }
 
-    return error(
-        "Arithmetic requires numeric operands, got "
-            + leftElem.getClass().getSimpleName()
-            + " and "
-            + rightElem.getClass().getSimpleName(),
-        ctx);
+    return Value.empty(Type.INTEGER);
   }
 
   /**
@@ -2608,23 +1067,23 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return A singleton numeric value
    */
   @Override
-  public Value visitAdditive(OCLParser.AdditiveContext ctx) {
+  public Value visitAdditive(MultiModelOCLParser.AdditiveContext ctx) {
     Value leftValue = visit(ctx.left);
     Value rightValue = visit(ctx.right);
     String operator = ctx.op.getText();
 
-    if (leftValue.size() != 1 || rightValue.size() != 1) {
-      return error("Arithmetic requires singleton operands", ctx);
+    if (leftValue.isEmpty() || rightValue.isEmpty()) {
+      return Value.empty(Type.INTEGER);
     }
 
     OCLElement leftElem = leftValue.getElements().get(0);
     OCLElement rightElem = rightValue.getElements().get(0);
 
     // ── Integer ± Integer ──────────────────────────────────────────────────
-    Integer leftInt = leftElem.tryGetInt();
-    Integer rightInt = rightElem.tryGetInt();
+    Long leftInt = leftElem.tryGetLong();
+    Long rightInt = rightElem.tryGetLong();
     if (leftInt != null && rightInt != null) {
-      int result = operator.equals("+") ? leftInt + rightInt : leftInt - rightInt;
+      long result = operator.equals("+") ? leftInt + rightInt : leftInt - rightInt;
       return Value.intValue(result);
     }
 
@@ -2638,17 +1097,12 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
       if (leftElem instanceof OCLElement.FloatValue && rightElem instanceof OCLElement.FloatValue) {
         return Value.of(
             java.util.List.of(new OCLElement.FloatValue((float) result)),
-            tools.vitruv.multimodelocl.typechecker.Type.FLOAT);
+            tools.vitruv.multimodelocl.types.Type.FLOAT);
       }
       return Value.doubleValue(result);
     }
 
-    return error(
-        "Arithmetic requires numeric operands, got "
-            + leftElem.getClass().getSimpleName()
-            + " and "
-            + rightElem.getClass().getSimpleName(),
-        ctx);
+    return Value.empty(Type.INTEGER);
   }
 
   // ==================== Comparison Operations ====================
@@ -2660,9 +1114,8 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return singleton boolean Value with comparison result
    */
   @Override
-  public Value visitEqualityComparison(OCLParser.EqualityComparisonContext ctx) {
-    return evaluateBinaryComparison(
-        ctx.left, ctx.right, ctx, (left, right) -> OCLElement.semanticEquals(left, right));
+  public Value visitEqualityComparison(MultiModelOCLParser.EqualityComparisonContext ctx) {
+    return evaluateEquality(ctx.left, ctx.right, ctx, false);
   }
 
   /**
@@ -2672,20 +1125,31 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return singleton boolean Value with comparison result
    */
   @Override
-  public Value visitInequalityComparison(OCLParser.InequalityComparisonContext ctx) {
-    return evaluateBinaryComparison(
-        ctx.left, ctx.right, ctx, (left, right) -> !OCLElement.semanticEquals(left, right));
+  public Value visitInequalityComparison(MultiModelOCLParser.InequalityComparisonContext ctx) {
+    return evaluateEquality(ctx.left, ctx.right, ctx, true);
+  }
+
+  /** Invalid operator sequence — type checker already reported the error; yield empty. */
+  @Override
+  public Value visitInvalidBinaryOp(MultiModelOCLParser.InvalidBinaryOpContext ctx) {
+    return Value.empty(Type.ERROR);
   }
 
   /**
-   * Invalid operator sequence — type checker already reported the error; yield empty.
-   *
-   * <p>Defensive only: the compiler pipeline halts before evaluation whenever the type checker
-   * recorded an error, so this node is not normally reached.
+   * Evaluates an operation the grammar does not know: {@code introspect()}, {@code element()} and
+   * the whitelisted mirror operations (#32, see {@link MirrorOperationEvaluation}). Any other
+   * unknown operation was already rejected by the type checker.
    */
   @Override
-  public Value visitInvalidBinaryOp(OCLParser.InvalidBinaryOpContext ctx) {
-    return Value.empty(Type.ERROR);
+  public Value visitUnknownOpCS(MultiModelOCLParser.UnknownOpCSContext ctx) {
+    if (MirrorOperationEvaluation.handles(ctx)) {
+      return mirrors.evaluate(ctx, receiverStack.peek(), false);
+    }
+    if (ClassOperations.lookup(ctx.opName.getText()).isPresent()
+        || ClassOperations.TYPE.equals(ctx.opName.getText())) {
+      return metamodelOperations.classOperation(ctx, receiverStack.peek());
+    }
+    return super.visitUnknownOpCS(ctx);
   }
 
   /**
@@ -2695,9 +1159,9 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return singleton boolean Value with comparison result
    */
   @Override
-  public Value visitLessThanComparison(OCLParser.LessThanComparisonContext ctx) {
+  public Value visitLessThanComparison(MultiModelOCLParser.LessThanComparisonContext ctx) {
     return evaluateBinaryComparison(
-        ctx.left, ctx.right, ctx, (left, right) -> OCLElement.compare(left, right) < 0);
+        ctx.left, ctx.right, ctx, (left, right) -> OCLElement.compareRelational(left, right) < 0);
   }
 
   /**
@@ -2707,9 +1171,10 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return singleton boolean Value with comparison result
    */
   @Override
-  public Value visitLessThanOrEqualComparison(OCLParser.LessThanOrEqualComparisonContext ctx) {
+  public Value visitLessThanOrEqualComparison(
+      MultiModelOCLParser.LessThanOrEqualComparisonContext ctx) {
     return evaluateBinaryComparison(
-        ctx.left, ctx.right, ctx, (left, right) -> OCLElement.compare(left, right) <= 0);
+        ctx.left, ctx.right, ctx, (left, right) -> OCLElement.compareRelational(left, right) <= 0);
   }
 
   /**
@@ -2719,9 +1184,9 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return singleton boolean Value with comparison result
    */
   @Override
-  public Value visitGreaterThanComparison(OCLParser.GreaterThanComparisonContext ctx) {
+  public Value visitGreaterThanComparison(MultiModelOCLParser.GreaterThanComparisonContext ctx) {
     return evaluateBinaryComparison(
-        ctx.left, ctx.right, ctx, (left, right) -> OCLElement.compare(left, right) > 0);
+        ctx.left, ctx.right, ctx, (left, right) -> OCLElement.compareRelational(left, right) > 0);
   }
 
   /**
@@ -2733,44 +1198,75 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    */
   @Override
   public Value visitGreaterThanOrEqualComparison(
-      OCLParser.GreaterThanOrEqualComparisonContext ctx) {
+      MultiModelOCLParser.GreaterThanOrEqualComparisonContext ctx) {
     return evaluateBinaryComparison(
-        ctx.left, ctx.right, ctx, (left, right) -> OCLElement.compare(left, right) >= 0);
+        ctx.left, ctx.right, ctx, (left, right) -> OCLElement.compareRelational(left, right) >= 0);
   }
 
   /**
-   * Helper method for evaluating binary comparisons. Extracts singleton operands and applies the
-   * comparison function.
+   * Evaluates an ordering comparison. As in OCL♯ (Fig. 4), the result is {@code [l op r]} if both
+   * operands are single values and "no value" ({@code []}) if one of them is empty; several values
+   * are a runtime error.
    *
    * @param leftCtx the left operand context
    * @param rightCtx the right operand context
-   * @param errorCtx context for error reporting
+   * @param errorCtx the comparison node, for its static type and for error reporting
    * @param comparisonFn the comparison function to apply
-   * @return singleton boolean Value with comparison result
+   * @return a single Boolean, or {@code []}
    */
   private Value evaluateBinaryComparison(
       ParserRuleContext leftCtx,
       ParserRuleContext rightCtx,
       ParserRuleContext errorCtx,
-      BiFunction<OCLElement, OCLElement, Boolean> comparisonFn) {
+      java.util.function.BiPredicate<OCLElement, OCLElement> comparisonFn) {
 
     Value leftValue = visit(leftCtx);
     Value rightValue = visit(rightCtx);
 
-    // Vacuously true if either operand is empty (no instances)
     if (leftValue.isEmpty() || rightValue.isEmpty()) {
-      return Value.boolValue(true);
+      return noValue(errorCtx);
     }
 
     if (leftValue.size() != 1 || rightValue.size() != 1) {
-      return error("Comparison requires singleton operands", errorCtx);
+      reportError(errorCtx, "Comparison requires singleton operands");
+      return Value.boolValue(false);
     }
 
     OCLElement leftElem = leftValue.getElements().get(0);
     OCLElement rightElem = rightValue.getElements().get(0);
 
-    boolean result = comparisonFn.apply(leftElem, rightElem);
+    boolean result = comparisonFn.test(leftElem, rightElem);
     return Value.boolValue(result);
+  }
+
+  /**
+   * Evaluates {@code ==} ({@code negate == false}) or {@code !=}. Equality is total, as in OCL♯
+   * (Sect. 4.5.1): "no value" equals "no value" and differs from every value, so {@code [] == []}
+   * is {@code true} and {@code [] == [x]} is {@code false}. Two single values are compared
+   * semantically; several values are a runtime error.
+   *
+   * @return a single Boolean
+   */
+  private Value evaluateEquality(
+      ParserRuleContext leftCtx,
+      ParserRuleContext rightCtx,
+      ParserRuleContext errorCtx,
+      boolean negate) {
+    Value leftValue = visit(leftCtx);
+    Value rightValue = visit(rightCtx);
+
+    if (leftValue.isEmpty() || rightValue.isEmpty()) {
+      return Value.boolValue((leftValue.isEmpty() && rightValue.isEmpty()) != negate);
+    }
+
+    if (leftValue.size() != 1 || rightValue.size() != 1) {
+      reportError(errorCtx, "Comparison requires singleton operands");
+      return Value.boolValue(false);
+    }
+
+    boolean equal =
+        OCLElement.semanticEquals(leftValue.getElements().get(0), rightValue.getElements().get(0));
+    return Value.boolValue(equal != negate);
   }
 
   // ==================== Boolean Logic Operations ====================
@@ -2780,86 +1276,122 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   // ============================================================================
 
   /**
-   * Evaluates logical AND operation. Both operands must be singleton booleans.
+   * Evaluates logical AND. As in OCL♯ (Fig. 4), the result is {@code [l and r]} if both operands
+   * are single Booleans and "no value" ({@code []}) otherwise.
+   *
+   * <p>The right operand is skipped only where that is unobservable: if the left operand is {@code
+   * false} and the right one is guaranteed to yield a single value (then the result is {@code
+   * false} for every value of the right operand), or if the left operand is no single Boolean (then
+   * the result is {@code []}); in both cases the right operand must be unable to report an error.
    *
    * <p><b>Example:</b> {@code true and false} → {@code false}
    *
    * @param ctx the logical AND context
-   * @return singleton boolean Value with AND result
+   * @return a single Boolean, or {@code []}
    */
   @Override
-  public Value visitLogicalAnd(OCLParser.LogicalAndContext ctx) {
-    return evaluateBinaryLogical(ctx.left, ctx.right, ctx, (left, right) -> left && right);
+  public Value visitLogicalAnd(MultiModelOCLParser.LogicalAndContext ctx) {
+    Value leftValue = visit(ctx.left);
+    Boolean left = singleBool(leftValue);
+    if (Boolean.FALSE.equals(left) && canSkipDecidedOperand(ctx.right)) {
+      return Value.boolValue(false);
+    }
+    if (left == null && errorFreeAnalysis.cannotReportErrors(ctx.right)) {
+      return noValue(ctx);
+    }
+    return combineLogical(ctx, left, visit(ctx.right), (l, r) -> l && r);
   }
 
   /**
-   * Evaluates logical OR operation. Both operands must be singleton booleans.
+   * Evaluates logical OR: {@code [l or r]} if both operands are single Booleans, {@code []}
+   * otherwise (OCL♯). The right operand is skipped as in {@link #visitLogicalAnd}, with {@code
+   * true} as the deciding left value.
    *
    * <p><b>Example:</b> {@code true or false} → {@code true}
    *
    * @param ctx the logical OR context
-   * @return singleton boolean Value with OR result
+   * @return a single Boolean, or {@code []}
    */
   @Override
-  public Value visitLogicalOr(OCLParser.LogicalOrContext ctx) {
-    return evaluateBinaryLogical(ctx.left, ctx.right, ctx, (left, right) -> left || right);
+  public Value visitLogicalOr(MultiModelOCLParser.LogicalOrContext ctx) {
+    Value leftValue = visit(ctx.left);
+    Boolean left = singleBool(leftValue);
+    if (Boolean.TRUE.equals(left) && canSkipDecidedOperand(ctx.right)) {
+      return Value.boolValue(true);
+    }
+    if (left == null && errorFreeAnalysis.cannotReportErrors(ctx.right)) {
+      return noValue(ctx);
+    }
+    return combineLogical(ctx, left, visit(ctx.right), (l, r) -> l || r);
   }
 
   /**
-   * Evaluates logical XOR operation. Both operands must be singleton booleans.
+   * Evaluates logical XOR: {@code [l xor r]} if both operands are single Booleans, {@code []}
+   * otherwise (OCL♯).
    *
    * <p><b>Example:</b> {@code true xor true} → {@code false}
    *
    * @param ctx the logical XOR context
-   * @return singleton boolean Value with XOR result
+   * @return a single Boolean, or {@code []}
    */
   @Override
-  public Value visitLogicalXor(OCLParser.LogicalXorContext ctx) {
-    return evaluateBinaryLogical(ctx.left, ctx.right, ctx, (left, right) -> left ^ right);
+  public Value visitLogicalXor(MultiModelOCLParser.LogicalXorContext ctx) {
+    Boolean left = singleBool(visit(ctx.left));
+    if (left == null && errorFreeAnalysis.cannotReportErrors(ctx.right)) {
+      return noValue(ctx);
+    }
+    return combineLogical(ctx, left, visit(ctx.right), (l, r) -> l ^ r);
   }
 
   /**
-   * Helper method for evaluating binary logical operations. Extracts singleton boolean operands and
-   * applies the logical function.
-   *
-   * @param leftCtx the left operand context
-   * @param rightCtx the right operand context
-   * @param errorCtx context for error reporting
-   * @param logicalFn the logical function to apply
-   * @return singleton boolean Value with operation result
+   * Whether the right operand of a logical operator whose left operand already decides the result
+   * may be skipped: it must yield a single value whatever the model state (otherwise it could turn
+   * the result into {@code []}) and must be unable to report an error.
    */
-  private Value evaluateBinaryLogical(
-      ParserRuleContext leftCtx,
-      ParserRuleContext rightCtx,
-      ParserRuleContext errorCtx,
-      BiFunction<Boolean, Boolean, Boolean> logicalFn) {
-
-    Value leftValue = visit(leftCtx);
-    Value rightValue = visit(rightCtx);
-
-    if (leftValue.size() != 1 || rightValue.size() != 1) {
-      return error("Boolean operators require singleton operands", errorCtx);
+  private boolean canSkipDecidedOperand(ParserRuleContext right) {
+    boolean skip =
+        SingleValueAnalysis.isGuaranteedSingleValue(right, nodeTypes)
+            && errorFreeAnalysis.cannotReportErrors(right);
+    if (skip) {
+      skippedOperandCount++;
     }
+    return skip;
+  }
 
-    OCLElement leftElem = leftValue.getElements().get(0);
-    OCLElement rightElem = rightValue.getElements().get(0);
-
-    Boolean left = leftElem.tryGetBool();
-    Boolean right = rightElem.tryGetBool();
-
-    if (left == null || right == null) {
-      return error("Boolean operators require boolean operands", errorCtx);
+  /** The single Boolean of {@code value}, or {@code null} if it is not exactly one Boolean. */
+  private static Boolean singleBool(Value value) {
+    if (value == null || value.size() != 1) {
+      return null;
     }
+    return value.getElements().get(0).tryGetBool();
+  }
 
-    boolean result = logicalFn.apply(left, right);
-    return Value.boolValue(result);
+  /** "No value" ({@code []}) with the static type of {@code ctx}. */
+  private Value noValue(ParserRuleContext ctx) {
+    Type type = nodeTypes.get(ctx);
+    return Value.empty(type != null ? type : Type.optional(Type.BOOLEAN));
   }
 
   /**
-   * Evaluates the implication operation (implies).
-   *
-   * <p>Implements logical implication: {@code A implies B} is equivalent to {@code (not A) or B}.
-   * Both operands must be singleton booleans.
+   * Applies a binary logical operation (OCL♯, Fig. 4): {@code [fn(l, r)]} if both operands are
+   * single Booleans, {@code []} otherwise.
+   */
+  private Value combineLogical(
+      ParserRuleContext ctx,
+      Boolean left,
+      Value rightValue,
+      java.util.function.BiPredicate<Boolean, Boolean> logicalFn) {
+    Boolean right = singleBool(rightValue);
+    if (left == null || right == null) {
+      return noValue(ctx);
+    }
+    return Value.boolValue(logicalFn.test(left, right));
+  }
+
+  /**
+   * Evaluates the implication {@code A implies B} ≡ {@code (not A) or B}: {@code [¬a ∨ b]} if both
+   * operands are single Booleans, {@code []} otherwise (OCL♯). The right operand is skipped as in
+   * {@link #visitLogicalAnd}, with {@code false} as the deciding left value.
    *
    * <p><b>Examples:</b>
    *
@@ -2871,30 +1403,19 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * </ul>
    *
    * @param ctx The implication operation node
-   * @return A singleton boolean value
+   * @return a single Boolean, or {@code []}
    */
   @Override
-  public Value visitImplication(OCLParser.ImplicationContext ctx) {
+  public Value visitImplication(MultiModelOCLParser.ImplicationContext ctx) {
     Value leftValue = visit(ctx.left);
-    Value rightValue = visit(ctx.right);
-
-    if (leftValue.size() != 1 || rightValue.size() != 1) {
-      return error("'implies' requires singleton operands", ctx);
+    Boolean left = singleBool(leftValue);
+    if (Boolean.FALSE.equals(left) && canSkipDecidedOperand(ctx.right)) {
+      return Value.boolValue(true);
     }
-
-    OCLElement leftElem = leftValue.getElements().get(0);
-    OCLElement rightElem = rightValue.getElements().get(0);
-
-    Boolean left = leftElem.tryGetBool();
-    Boolean right = rightElem.tryGetBool();
-
-    if (left == null || right == null) {
-      return error("'implies' requires boolean operands", ctx);
+    if (left == null && errorFreeAnalysis.cannotReportErrors(ctx.right)) {
+      return noValue(ctx);
     }
-
-    // A implies B ≡ ¬A ∨ B
-    boolean result = !left || right;
-    return Value.boolValue(result);
+    return combineLogical(ctx, left, visit(ctx.right), (l, r) -> !l || r);
   }
 
   // ==================== Unary Operations & Navigation ====================
@@ -2910,19 +1431,16 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return Final value after applying all navigation steps, or error Value if any step fails
    */
   @Override
-  public Value visitPrimaryWithNav(OCLParser.PrimaryWithNavContext ctx) {
+  public Value visitPrimaryWithNav(MultiModelOCLParser.PrimaryWithNavContext ctx) {
     // Evaluate base expression
     Value currentValue = visit(ctx.base);
 
     if (currentValue == null) {
-      return error("Base expression returned null", ctx);
+      return Value.empty(Type.ANY);
     }
 
-    // Process navigation chain
-    List<OCLParser.NavigationChainCSContext> navChain = ctx.navigationChainCS();
-    for (OCLParser.NavigationChainCSContext nav : navChain) {
-      currentValue = visitNavigationWithReceiver(nav, currentValue);
-    }
+    // Process navigation chain (including '@pre', see NavigationEvaluation#navigate)
+    currentValue = navigation.navigate(ctx.navigationChainCS(), currentValue);
 
     return currentValue;
   }
@@ -2938,15 +1456,14 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    *     non-singleton or non-integer
    */
   @Override
-  public Value visitUnaryMinus(OCLParser.UnaryMinusContext ctx) {
+  public Value visitUnaryMinus(MultiModelOCLParser.UnaryMinusContext ctx) {
     Value operandValue = visit(ctx.operand);
 
-    if (operandValue == null) {
-      return error("Operand returned null", ctx);
+    if (operandValue == null || operandValue.isEmpty()) {
+      return Value.empty(Type.INTEGER);
     }
-
     if (operandValue.size() != 1) {
-      return error("Unary minus requires singleton operand", ctx);
+      return Value.empty(Type.INTEGER);
     }
 
     OCLElement elem = operandValue.getElements().get(0);
@@ -2958,9 +1475,9 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
       }
       return Value.doubleValue(-dblValue);
     }
-    Integer value = elem.tryGetInt();
+    Long value = elem.tryGetLong();
     if (value == null) {
-      return error("Unary minus requires numeric operand", ctx);
+      return Value.empty(Type.INTEGER);
     }
 
     return Value.intValue(-value);
@@ -2977,11 +1494,11 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return Collection of negated boolean values, or error Value if any element is non-boolean
    */
   @Override
-  public Value visitLogicalNot(OCLParser.LogicalNotContext ctx) {
+  public Value visitLogicalNot(MultiModelOCLParser.LogicalNotContext ctx) {
     Value operandValue = visit(ctx.operand);
 
     if (operandValue == null) {
-      return error("Operand returned null", ctx);
+      return Value.empty(Type.BOOLEAN);
     }
 
     // Handle collection of booleans - negate all elements
@@ -2989,7 +1506,7 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
     for (OCLElement elem : operandValue.getElements()) {
       Boolean value = elem.tryGetBool();
       if (value == null) {
-        return error("Logical not requires boolean operand", ctx);
+        continue;
       }
       results.add(new OCLElement.BoolValue(!value));
     }
@@ -2998,390 +1515,45 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
     return Value.of(results, resultType != null ? resultType : Type.BOOLEAN);
   }
 
-  /**
-   * Helper method to evaluate navigation with an explicit receiver value.
-   *
-   * <p>Delegates to either property access or operation call based on the navigation target type.
-   *
-   * @param ctx The navigation chain node
-   * @param receiver The receiver value for the navigation
-   * @return The result of the navigation
-   */
-  private Value visitNavigationWithReceiver(
-      OCLParser.NavigationChainCSContext ctx, Value receiver) {
-
-    OCLParser.NavigationTargetCSContext target = ctx.navigationTargetCS();
-    // Use visitor pattern to dispatch based on navigation target type
-    return target.accept(
-        new OCLBaseVisitor<Value>() {
-          @Override
-          public Value visitPropertyNav(OCLParser.PropertyNavContext ctx) {
-            return visitPropertyAccessWithReceiver(ctx.propertyAccess(), receiver);
-          }
-
-          @Override
-          public Value visitOperationNav(OCLParser.OperationNavContext ctx) {
-            OCLParser.OperationCallContext opCtx = ctx.operationCall();
-            return visitOperationCallWithReceiver(opCtx, receiver);
-          }
-
-          @Override
-          protected Value defaultResult() {
-            return error("Invalid navigation target", ctx);
-          }
-        });
-  }
-
-  /**
-   * Helper method to evaluate operation calls with an explicit receiver.
-   *
-   * <p>Pushes the receiver onto {@code receiverStack} before visiting the operation, then pops it
-   * after. This allows operation visitor methods to access their receiver via {@code
-   * receiverStack.peek()}.
-   *
-   * @param ctx The operation call node
-   * @param receiver The receiver value for the operation
-   * @return The result of the operation
-   */
-  private Value visitOperationCallWithReceiver(OCLParser.OperationCallContext ctx, Value receiver) {
-
-    // Push receiver onto stack for operation to access
-    receiverStack.push(receiver);
-    try {
-      return visitChildren(ctx);
-    } finally {
-      receiverStack.pop();
-    }
-  }
-
   // ==================== Metamodel Operations ====================
 
-  /**
-   * Evaluates the {@code allInstances()} operation.
-   *
-   * <p>Returns all instances of the receiver metaclass from the loaded models. This is the primary
-   * operation for accessing model elements in constraints.
-   *
-   * <p><b>Examples:</b>
-   *
-   * <ul>
-   *   <li>{@code Person.allInstances()} → all Person instances
-   *   <li>{@code spaceMission::Spacecraft.allInstances()} → all Spacecraft instances (qualified
-   *       name)
-   * </ul>
-   *
-   * @param ctx The allInstances operation node
-   * @return A set of all instances of the metaclass
-   */
+  /** Evaluates {@code allInstances()}. See {@link MetamodelOperationEvaluation#allInstances}. */
   @Override
-  public Value visitAllInstancesOp(OCLParser.AllInstancesOpContext ctx) {
-    // Navigate up parse tree to find receiver type
-    ParseTree nav = ctx.getParent().getParent().getParent();
-    Type receiverType = nodeTypes.get(nav);
-
-    if (receiverType == null) {
-      ParseTree prefixed = nav.getParent();
-      receiverType = nodeTypes.get(prefixed);
-    }
-
-    // Unwrap collection type if present
-    if (receiverType != null && receiverType.isCollection()) {
-      receiverType = receiverType.getElementType();
-    }
-
-    if (receiverType == null || !receiverType.isMetaclassType()) {
-      return error("allInstances() requires metaclass receiver", ctx);
-    }
-
-    EClass eClass = receiverType.getEClass();
-
-    // Cache lookup
-    if (allInstancesCache.containsKey(eClass)) {
-      return allInstancesCache.get(eClass);
-    }
-
-    List<EObject> instances = specification.getAllInstances(eClass);
-    List<OCLElement> elements =
-        instances.stream().map(obj -> (OCLElement) new OCLElement.MetaclassValue(obj)).toList();
-
-    Type resultType = nodeTypes.get(ctx);
-    Value result = Value.of(elements, resultType != null ? resultType : Type.set(receiverType));
-
-    // Cache result
-    allInstancesCache.put(eClass, result);
-    return result;
-  }
-
-  /**
-   * Evaluates property access on metaclass instances.
-   *
-   * <p>Accesses EMF structural features (attributes and references) on model instances. For
-   * multi-valued features, all values are flattened into the result collection.
-   *
-   * <p><b>Examples:</b>
-   *
-   * <ul>
-   *   <li>{@code person.name} → singleton with person's name
-   *   <li>{@code company.employees} → collection of all employees
-   * </ul>
-   *
-   * @param ctx The property access node
-   * @param receiver The receiver value (must contain metaclass instances)
-   * @return Collection of property values from all receiver instances
-   */
-  private Value visitPropertyAccessWithReceiver(
-      OCLParser.PropertyAccessContext ctx, Value receiver) {
-    String propertyName = ctx.propertyName.getText();
-
-    if (receiver.isEmpty()) {
-      Type resultType = nodeTypes.get(ctx);
-      return Value.empty(resultType != null ? resultType : Type.optional(Type.ANY));
-    }
-
-    // Validate that receiver contains metaclass instances
-    EObject firstInstance = receiver.getElements().get(0).tryGetInstance();
-    if (firstInstance == null) {
-      Type resultType = nodeTypes.get(ctx);
-      return Value.empty(resultType != null ? resultType : Type.optional(Type.ANY));
-    }
-
-    // Collect property values from all instances in receiver
-    List<OCLElement> results = new ArrayList<>();
-    for (OCLElement elem : receiver.getElements()) {
-      EObject instance = elem.tryGetInstance();
-
-      if (instance != null) {
-        EStructuralFeature feature = instance.eClass().getEStructuralFeature(propertyName);
-
-        if (feature != null) {
-          Object value = instance.eGet(feature);
-
-          // Handle multi-valued features (collections)
-          if (feature.isMany()) {
-            List<?> list = (List<?>) value;
-            for (Object item : list) {
-              if (item != null) {
-                results.add(wrapValue(item));
-              }
-            }
-          } else if (value != null) {
-            results.add(wrapValue(value));
-          }
-          // else: unset optional single-valued attribute/reference → contributes nothing (?T? = [])
-        }
-      }
-    }
-
-    Type resultType = nodeTypes.get(ctx);
-    return Value.of(results, resultType != null ? resultType : Type.set(Type.ANY));
-  }
-
-  /**
-   * Wraps a raw Java value from EMF's {@code eGet()} into an {@link OCLElement}.
-   *
-   * <p>Type mapping:
-   *
-   * <ul>
-   *   <li>{@link String} → {@link OCLElement.StringValue}
-   *   <li>{@link Integer} → {@link OCLElement.IntValue}
-   *   <li>{@link Boolean} → {@link OCLElement.BoolValue}
-   *   <li>{@link Float} → {@link OCLElement.FloatValue} (EMF {@code EFloat} attributes)
-   *   <li>{@link Double} → {@link OCLElement.DoubleValue}
-   *   <li>{@link EEnumLiteral} → {@link OCLElement.EnumValue}
-   *   <li>{@link EObject} → {@link OCLElement.MetaclassValue}
-   * </ul>
-   *
-   * @param value the raw Java value returned by {@code EObject.eGet(feature)}
-   * @return the corresponding {@link OCLElement}
-   * @throws RuntimeException if the value type is not supported
-   */
-  private OCLElement wrapValue(Object value) {
-    if (value == null) {
-      // Defensive: callers already guard against null (unset optional feature → ?T? = []).
-      return new OCLElement.StringValue("");
-    }
-
-    Class<?> clazz = value.getClass();
-
-    if (clazz.equals(String.class)) {
-      return new OCLElement.StringValue((String) value);
-    }
-    if (clazz.equals(Integer.class)) {
-      return new OCLElement.IntValue((Integer) value);
-    }
-    if (clazz.equals(Boolean.class)) {
-      return new OCLElement.BoolValue((Boolean) value);
-    }
-    // EFloat is stored as Java Float — wrap as FloatValue, NOT DoubleValue
-    if (clazz.equals(Float.class)) {
-      return new OCLElement.FloatValue((Float) value);
-    }
-    if (clazz.equals(Double.class)) {
-      return new OCLElement.DoubleValue((Double) value);
-    }
-    // EMF enum literals (EAttribute whose eType is an EEnum)
-    if (value instanceof EEnumLiteral enumLit) {
-      return new OCLElement.EnumValue(enumLit);
-    }
-    // Any other EObject (class instance from a metamodel)
-    if (EObject.class.isAssignableFrom(clazz)) {
-      return new OCLElement.MetaclassValue((EObject) value);
-    }
-
-    throw new RuntimeException("Cannot wrap value of type: " + clazz.getName());
+  public Value visitAllInstancesOp(MultiModelOCLParser.AllInstancesOpContext ctx) {
+    return metamodelOperations.allInstances(ctx);
   }
 
   // ==================== Type Checking Operations ====================
 
-  /**
-   * Evaluates the {@code oclIsKindOf()} operation.
-   *
-   * <p>Checks if each element in the receiver is an instance of the specified type or a subtype.
-   * For primitive types, uses Java {@code instanceof} semantics. For metaclasses, uses EMF
-   * inheritance.
-   *
-   * <p><b>Example:</b> {@code person.oclIsKindOf(Person)} → {@code true}
-   *
-   * @param ctx The oclIsKindOf operation node
-   * @return A collection of boolean values, one per receiver element
-   */
+  /** Evaluates {@code oclIsKindOf(T)}. See {@link MetamodelOperationEvaluation#isKindOf}. */
   @Override
-  public Value visitOclIsKindOfOp(OCLParser.OclIsKindOfOpContext ctx) {
-    Value receiver = receiverStack.peek();
-
-    Type targetType = nodeTypes.get(ctx.type);
-
-    if (targetType == null) {
-      return error("Cannot resolve type in oclIsKindOf", ctx);
-    }
-
-    List<OCLElement> results = new ArrayList<>();
-    for (OCLElement elem : receiver.getElements()) {
-      boolean isKind = checkIsKindOf(elem, targetType);
-      results.add(new OCLElement.BoolValue(isKind));
-    }
-
-    Type resultType = nodeTypes.get(ctx);
-    Value result = Value.of(results, resultType != null ? resultType : Type.set(Type.BOOLEAN));
-    return result;
+  public Value visitOclIsKindOfOp(MultiModelOCLParser.OclIsKindOfOpContext ctx) {
+    return metamodelOperations.isKindOf(ctx);
   }
 
-  /**
-   * Evaluates the {@code oclIsTypeOf()} operation.
-   *
-   * <p>Currently implemented identically to {@code oclIsKindOf()}. Proper implementation would
-   * check for exact type match (no subtypes).
-   *
-   * @param ctx The oclIsTypeOf operation node
-   * @return A collection of boolean values, one per receiver element
-   */
+  /** Evaluates {@code oclIsIndirectKindOf(T)} (#34), see {@link MetamodelOperationEvaluation}. */
   @Override
-  public Value visitOclIsTypeOfOp(OCLParser.OclIsTypeOfOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Type targetType = nodeTypes.get(ctx.type);
-
-    if (targetType == null) {
-      return error(
-          "Cannot resolve type in oclIsTypeOf "
-              + "targetType "
-              + targetType
-              + " ctx.type.getText(): "
-              + ctx.type.getText(),
-          ctx);
-    }
-
-    List<OCLElement> results = new ArrayList<>();
-    for (OCLElement elem : receiver.getElements()) {
-      results.add(new OCLElement.BoolValue(checkIsTypeOf(elem, targetType)));
-    }
-
-    Type resultType = nodeTypes.get(ctx);
-    return Value.of(results, resultType != null ? resultType : Type.set(Type.BOOLEAN));
+  public Value visitOclIsIndirectKindOfOp(MultiModelOCLParser.OclIsIndirectKindOfOpContext ctx) {
+    return metamodelOperations.isIndirectKindOf(ctx);
   }
 
-  /** Preserves collection kind of receiver while changing element type. */
-  private Type preserveCollectionKind(Type collectionType, Type newElementType) {
-    if (collectionType.isUnique() && collectionType.isOrdered()) {
-      return Type.orderedSet(newElementType);
-    } else if (collectionType.isUnique()) {
-      return Type.set(newElementType);
-    } else if (collectionType.isOrdered()) {
-      return Type.sequence(newElementType);
-    } else {
-      return Type.bag(newElementType);
-    }
+  /** Evaluates {@code allDirectInstances()} (#34), see {@link MetamodelOperationEvaluation}. */
+  @Override
+  public Value visitAllDirectInstancesOp(MultiModelOCLParser.AllDirectInstancesOpContext ctx) {
+    return metamodelOperations.classifierInstances(ctx, MetamodelOperationEvaluation.Extent.DIRECT);
   }
 
-  /**
-   * Helper method to check if an element is of a given type.
-   *
-   * <p>Implements type checking for both primitive types (Integer, String, Boolean, Double) and
-   * metaclass types (using EMF inheritance).
-   *
-   * @param elem The element to check
-   * @param targetType The target type
-   * @return true if the element is of the target type (or a subtype)
-   */
-  private boolean checkIsKindOf(OCLElement elem, Type targetType) {
-    if (targetType == Type.INTEGER) {
-      return elem.tryGetInt() != null;
-    } else if (targetType == Type.STRING) {
-      return elem.tryGetString() != null;
-    } else if (targetType == Type.BOOLEAN) {
-      return elem.tryGetBool() != null;
-    } else if (targetType == Type.DOUBLE) {
-      return elem.tryGetDouble() != null;
-    } else if (targetType == Type.FLOAT) {
-      return elem.tryGetFloat() != null || elem.tryGetDouble() != null || elem.tryGetInt() != null;
-    }
-
-    if (targetType.isMetaclassType()) {
-      EClass targetEClass = targetType.getEClass();
-      EClass elemEClass = elem.getEClass();
-
-      if (elemEClass == null) {
-        return false;
-      }
-
-      return targetEClass.isSuperTypeOf(elemEClass) || elemEClass.equals(targetEClass);
-    }
-
-    return false;
+  /** Evaluates {@code allIndirectInstances()} (#34), see {@link MetamodelOperationEvaluation}. */
+  @Override
+  public Value visitAllIndirectInstancesOp(MultiModelOCLParser.AllIndirectInstancesOpContext ctx) {
+    return metamodelOperations.classifierInstances(
+        ctx, MetamodelOperationEvaluation.Extent.INDIRECT);
   }
 
-  /**
-   * Helper method to check if an element is of a given type.
-   *
-   * <p>Implements type checking for both primitive types (Integer, String, Boolean, Double) and
-   * metaclass types (using EMF inheritance).
-   *
-   * @param elem The element to check
-   * @param targetType The target type
-   * @return true if the element is of the exact target type
-   */
-  private boolean checkIsTypeOf(OCLElement elem, Type targetType) {
-    if (targetType == Type.INTEGER) {
-      return elem.tryGetInt() != null;
-    } else if (targetType == Type.STRING) {
-      return elem.tryGetString() != null;
-    } else if (targetType == Type.BOOLEAN) {
-      return elem.tryGetBool() != null;
-    } else if (targetType == Type.DOUBLE) {
-      return elem.tryGetDouble() != null;
-    } else if (targetType == Type.FLOAT) {
-      return elem.tryGetFloat() != null;
-    }
-
-    if (targetType.isMetaclassType()) {
-      EClass targetEClass = targetType.getEClass();
-      EClass elemEClass = elem.getEClass();
-      if (elemEClass == null) {
-        return false;
-      }
-      return elemEClass.equals(targetEClass);
-    }
-
-    return false;
+  /** Evaluates {@code oclIsTypeOf(T)}. See {@link MetamodelOperationEvaluation#isTypeOf}. */
+  @Override
+  public Value visitOclIsTypeOfOp(MultiModelOCLParser.OclIsTypeOfOpContext ctx) {
+    return metamodelOperations.isTypeOf(ctx);
   }
 
   // ==================== Cross-Metamodel Support ====================
@@ -3398,31 +1570,39 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return The result of evaluating navigation on the qualified type
    */
   @Override
-  public Value visitPrefixedQualified(OCLParser.PrefixedQualifiedContext ctx) {
+  public Value visitPrefixedQualified(MultiModelOCLParser.PrefixedQualifiedContext ctx) {
     String metamodel = ctx.metamodel.getText();
     String className = ctx.className.getText();
-    String qualifiedName = metamodel + "::" + className;
 
-    // First try: enum literal (EnumName::LiteralName)
+    // Same order as TypeCheckVisitor#visitPrefixedQualified, so that a name that is both a class
+    // (metamodel::ClassName) and an enum literal (EnumName::LiteralName) is evaluated as typed.
+    // First try: metaclass type
+    org.eclipse.emf.ecore.EClass eClass = specification.resolveEClass(metamodel, className);
+    if (eClass != null) {
+      if (TypeNames.isClassValue(ctx)) {
+        // a type name in value position is its EClass (#34)
+        Value classValue =
+            Value.of(
+                List.of(new OCLElement.MetaclassValue(eClass)),
+                Type.metaclassType(org.eclipse.emf.ecore.EcorePackage.Literals.ECLASS));
+        return navigation.navigate(ctx.navigationChainCS(), classValue);
+      }
+      return navigation.navigate(
+          ctx.navigationChainCS(), Value.of(List.of(), Type.metaclassType(eClass)));
+    }
+
+    // Second try: enum literal, which may be navigated, e.g. Color::RED.oclIsKindOf(Color)
     org.eclipse.emf.ecore.EEnum eEnum = specification.resolveEEnum(metamodel);
     if (eEnum != null) {
       org.eclipse.emf.ecore.EEnumLiteral literal = eEnum.getEEnumLiteral(className);
       if (literal != null) {
-        return new Value(List.of(new OCLElement.EnumValue(literal)), Type.enumType(eEnum));
+        Value literalValue =
+            new Value(List.of(new OCLElement.EnumValue(literal)), Type.enumType(eEnum));
+        return navigation.navigate(ctx.navigationChainCS(), literalValue);
       }
     }
 
-    // Second try: metaclass type (metamodel::ClassName)
-    Type metaclassType = symbolTable.lookupType(qualifiedName);
-    if (metaclassType == null || metaclassType == Type.ERROR) {
-      return error("Invalid metamodel type: " + qualifiedName, ctx);
-    }
-
-    Value currentValue = Value.of(List.of(), metaclassType);
-    for (OCLParser.NavigationChainCSContext nav : ctx.navigationChainCS()) {
-      currentValue = visitNavigationWithReceiver(nav, currentValue);
-    }
-    return currentValue;
+    return Value.empty(Type.set(Type.ANY));
   }
 
   // ==================== Collection Literals ====================
@@ -3445,7 +1625,7 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return The evaluated collection value
    */
   @Override
-  public Value visitCollectionLiteralExpCS(OCLParser.CollectionLiteralExpCSContext ctx) {
+  public Value visitCollectionLiteralExpCS(MultiModelOCLParser.CollectionLiteralExpCSContext ctx) {
     Type collectionType = nodeTypes.get(ctx);
 
     if (ctx.arguments == null) {
@@ -3474,10 +1654,11 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return A collection containing all argument elements
    */
   @Override
-  public Value visitCollectionArguments(OCLParser.CollectionArgumentsContext ctx) {
+  public Value visitCollectionArguments(MultiModelOCLParser.CollectionArgumentsContext ctx) {
     List<OCLElement> elements = new ArrayList<>();
 
-    for (OCLParser.CollectionLiteralPartCSContext partCtx : ctx.collectionLiteralPartCS()) {
+    for (MultiModelOCLParser.CollectionLiteralPartCSContext partCtx :
+        ctx.collectionLiteralPartCS()) {
       Value partValue = visit(partCtx);
       // Range syntax (1..5) always flattens
       if (partCtx.expCS().size() == 2) {
@@ -3493,36 +1674,10 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
     return new Value(elements, Type.ANY);
   }
 
-  /**
-   * Evaluates the {@code ceiling()} operation on a numeric receiver.
-   *
-   * <p>Applies {@link Math#ceil} element-wise to the receiver collection. {@code INTEGER} elements
-   * are returned unchanged; {@code FLOAT} and {@code DOUBLE} elements are rounded up to the nearest
-   * integer value and returned as {@code DOUBLE}. The result preserves the receiver's collection
-   * kind and multiplicity.
-   *
-   * <p>Example: {@code 2.3->ceiling()} yields {@code 3.0}
-   *
-   * @param ctx the parse tree node for the {@code ceiling()} operation
-   * @return a collection of the same kind as the receiver with each element rounded up to the
-   *     nearest integer value; or an error value if any element is not numeric
-   */
+  /** Evaluates {@code ceiling()}; see {@link NumericOperationEvaluation}. */
   @Override
-  public Value visitCeilingOp(OCLParser.CeilingOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<OCLElement> results = new ArrayList<>();
-    for (OCLElement elem : receiver.getElements()) {
-      if (elem.tryGetInt() != null) {
-        results.add(elem);
-      } else if (elem.tryGetFloat() != null) {
-        results.add(new OCLElement.DoubleValue(Math.ceil(elem.tryGetFloat())));
-      } else if (elem.tryGetDouble() != null) {
-        results.add(new OCLElement.DoubleValue(Math.ceil(elem.tryGetDouble())));
-      } else {
-        return error("ceiling() requires a numeric value", ctx);
-      }
-    }
-    return Value.of(results, receiver.getRuntimeType());
+  public Value visitCeilingOp(MultiModelOCLParser.CeilingOpContext ctx) {
+    return numerics.ceiling(ctx);
   }
 
   /**
@@ -3539,15 +1694,20 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return The element(s) represented by this part
    */
   @Override
-  public Value visitCollectionLiteralPartCS(OCLParser.CollectionLiteralPartCSContext ctx) {
+  @SuppressWarnings("java:S3776")
+  public Value visitCollectionLiteralPartCS(
+      MultiModelOCLParser.CollectionLiteralPartCSContext ctx) {
     Value firstValue = visit(ctx.expCS(0));
 
     // Range syntax: start..end
     if (ctx.expCS().size() == 2) {
       Value secondValue = visit(ctx.expCS(1));
 
+      if (firstValue.isEmpty() || secondValue.isEmpty()) {
+        return Value.empty(Type.INTEGER);
+      }
       if (firstValue.size() != 1 || secondValue.size() != 1) {
-        return error("Range bounds must be singleton integers", ctx);
+        return Value.empty(Type.INTEGER);
       }
 
       OCLElement firstElem = firstValue.getElements().get(0);
@@ -3557,17 +1717,18 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
       Integer end = secondElem.tryGetInt();
 
       if (start == null || end == null) {
-        return error("Range bounds must be integers", ctx);
+        return Value.empty(Type.INTEGER);
       }
 
       // Generate range (supports both ascending and descending)
       List<OCLElement> range = new ArrayList<>();
+      // long counters: an int counter would overflow and never pass Integer.MAX_VALUE
       if (start <= end) {
-        for (int i = start; i <= end; i++) {
+        for (long i = start; i <= end; i++) {
           range.add(new OCLElement.IntValue(i));
         }
       } else {
-        for (int i = start; i >= end; i--) {
+        for (long i = start; i >= end; i--) {
           range.add(new OCLElement.IntValue(i));
         }
       }
@@ -3580,24 +1741,10 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
 
   // ==================== Advanced Collection Operations ====================
 
-  /**
-   * Evaluates the {@code lift()} operation.
-   *
-   * <p>Wraps the receiver collection in a nested collection structure. Used for creating
-   * collections of collections.
-   *
-   * <p><b>Example:</b> {@code Bag{1,2,3}.lift()} → {@code Bag{Bag{1,2,3}}}
-   *
-   * @param ctx The lift operation node
-   * @return A singleton containing the receiver as a nested collection
-   */
+  /** Evaluates {@code lift()}; see {@link CollectionOperationEvaluation}. */
   @Override
-  public Value visitLiftOp(OCLParser.LiftOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    OCLElement.NestedCollection wrapped = new OCLElement.NestedCollection(receiver);
-    Type outerType = nodeTypes.get(ctx);
-    return Value.of(
-        List.of(wrapped), outerType != null ? outerType : Type.set(receiver.getRuntimeType()));
+  public Value visitLiftOp(MultiModelOCLParser.LiftOpContext ctx) {
+    return collections.lift(ctx);
   }
 
   // ==================== Literal Values ====================
@@ -3611,12 +1758,16 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return A singleton integer value
    */
   @Override
-  public Value visitNumberLit(OCLParser.NumberLitContext ctx) {
-    String text = ctx.getText();
-    if (text.contains(".") || text.contains("e") || text.contains("E")) {
-      return Value.doubleValue(Double.parseDouble(text));
-    }
-    return Value.intValue(Integer.parseInt(text));
+  public Value visitNumberLit(MultiModelOCLParser.NumberLitContext ctx) {
+    return literalValues.computeIfAbsent(
+        ctx,
+        literal -> {
+          String text = literal.getText();
+          if (text.contains(".") || text.contains("e") || text.contains("E")) {
+            return Value.doubleValue(Double.parseDouble(text));
+          }
+          return Value.intValue(Long.parseLong(text));
+        });
   }
 
   /**
@@ -3628,10 +1779,13 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return A singleton string value
    */
   @Override
-  public Value visitStringLit(OCLParser.StringLitContext ctx) {
-    String text = ctx.getText();
-    String value = text.substring(1, text.length() - 1); // Remove quotes
-    return Value.stringValue(value);
+  public Value visitStringLit(MultiModelOCLParser.StringLitContext ctx) {
+    return literalValues.computeIfAbsent(
+        ctx,
+        literal -> {
+          String text = literal.getText();
+          return Value.stringValue(text.substring(1, text.length() - 1)); // Remove quotes
+        });
   }
 
   /**
@@ -3643,7 +1797,7 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return A singleton boolean value
    */
   @Override
-  public Value visitBooleanLit(OCLParser.BooleanLitContext ctx) {
+  public Value visitBooleanLit(MultiModelOCLParser.BooleanLitContext ctx) {
     String text = ctx.getText();
     boolean value = text.equals("true");
     return Value.boolValue(value);
@@ -3661,17 +1815,17 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return The current context instance
    */
   @Override
-  public Value visitSelfExpCS(OCLParser.SelfExpCSContext ctx) {
+  public Value visitSelfExpCS(MultiModelOCLParser.SelfExpCSContext ctx) {
     VariableSymbol selfSymbol = symbolTable.resolveVariable("self");
 
     if (selfSymbol == null) {
-      return error("'self' not defined in current context", ctx);
+      return Value.empty(Type.ANY);
     }
 
-    Value selfValue = selfSymbol.getValue();
+    Value selfValue = environment.valueOf(selfSymbol);
 
     if (selfValue == null) {
-      return error("'self' has no value", ctx);
+      return Value.empty(Type.ANY);
     }
 
     return selfValue;
@@ -3686,12 +1840,22 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return The initializer value
    */
   @Override
-  public Value visitVariableDeclaration(OCLParser.VariableDeclarationContext ctx) {
+  public Value visitVariableDeclaration(MultiModelOCLParser.VariableDeclarationContext ctx) {
+    // Captured *before* evaluating varInit, and used directly (bypassing
+    // symbolTable.defineVariable()'s dependence on "whatever the current scope now is"): if
+    // varInit itself forces materialization of an outer, already-existing lazy Value (e.g. an
+    // enclosing let-bound or iterator-bound collection), symbolTable's current scope can drift
+    // away from this declaration's actual scope by the time visit(ctx.varInit) returns - see
+    // EvaluationVisitor#exitScope(Scope) for the general explanation of why laziness makes this
+    // distinction load-bearing. Empirically confirmed: reverting this and the corresponding fix
+    // in visitLetExpCS makes LazyChainRegressionTest's shadowing test resolve a variable from the
+    // wrong enclosing scope (111 instead of 222).
+    Scope declaringScope = symbolTable.getCurrentScope();
     String varName = ctx.varName.getText();
     Value initValue = visit(ctx.varInit);
 
     if (initValue == null) {
-      return error("Failed to evaluate initializer for variable '" + varName + "'", ctx);
+      return Value.empty(Type.ANY);
     }
 
     Type varType = nodeTypes.get(ctx);
@@ -3702,10 +1866,9 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
       }
     }
 
-    Scope currentScope = symbolTable.getCurrentScope();
-    VariableSymbol varSymbol = new VariableSymbol(varName, varType, currentScope, false);
-    varSymbol.setValue(initValue);
-    symbolTable.defineVariable(varSymbol);
+    VariableSymbol varSymbol = new VariableSymbol(varName, varType, declaringScope, false);
+    environment.bind(varSymbol, initValue);
+    declaringScope.defineVariable(varSymbol);
 
     return initValue;
   }
@@ -3721,15 +1884,15 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return The value of the last expression in the parentheses
    */
   @Override
-  public Value visitNestedExpCS(OCLParser.NestedExpCSContext ctx) {
-    List<OCLParser.ExpCSContext> exps = ctx.expCS();
+  public Value visitNestedExpCS(MultiModelOCLParser.NestedExpCSContext ctx) {
+    List<MultiModelOCLParser.ExpCSContext> exps = ctx.expCS();
 
     if (exps.isEmpty()) {
-      return error("Empty nested expression", ctx);
+      return Value.empty(Type.ANY);
     }
 
     Value result = null;
-    for (OCLParser.ExpCSContext exp : exps) {
+    for (MultiModelOCLParser.ExpCSContext exp : exps) {
       result = visit(exp);
     }
 
@@ -3746,9 +1909,9 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return The value of the last expression
    */
   @Override
-  public Value visitSpecificationCS(OCLParser.SpecificationCSContext ctx) {
+  public Value visitSpecificationCS(MultiModelOCLParser.SpecificationCSContext ctx) {
     Value result = null;
-    for (OCLParser.ExpCSContext exp : ctx.expCS()) {
+    for (MultiModelOCLParser.ExpCSContext exp : ctx.expCS()) {
       result = visit(exp);
     }
     return result != null ? result : Value.empty(Type.ERROR);
@@ -3756,25 +1919,25 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
 
   /** Delegates to infixedExpCS. */
   @Override
-  public Value visitExpCS(OCLParser.ExpCSContext ctx) {
+  public Value visitExpCS(MultiModelOCLParser.ExpCSContext ctx) {
     return visit(ctx.infixedExpCS());
   }
 
   /** Delegates to prefixedExpCS. */
   @Override
-  public Value visitPrefixedExpr(OCLParser.PrefixedExprContext ctx) {
+  public Value visitPrefixedExpr(MultiModelOCLParser.PrefixedExprContext ctx) {
     return visit(ctx.prefixedExpCS());
   }
 
   /** Delegates to literalExpCS. */
   @Override
-  public Value visitLiteral(OCLParser.LiteralContext ctx) {
+  public Value visitLiteral(MultiModelOCLParser.LiteralContext ctx) {
     return visit(ctx.literalExpCS());
   }
 
   /** Delegates to ifExpCS. */
   @Override
-  public Value visitConditional(OCLParser.ConditionalContext ctx) {
+  public Value visitConditional(MultiModelOCLParser.ConditionalContext ctx) {
     return visit(ctx.ifExpCS());
   }
 
@@ -3794,152 +1957,75 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    *     if the body contains no expressions
    */
   @Override
-  public Value visitLetExpCS(OCLParser.LetExpCSContext ctx) {
+  public Value visitLetExpCS(MultiModelOCLParser.LetExpCSContext ctx) {
     LocalScope letScope = new LocalScope(symbolTable.getCurrentScope());
     symbolTable.enterScope(letScope);
     try {
-      // Evaluate and bind each variable declaration
-      visit(ctx.variableDeclarations());
+      // Re-enter letScope explicitly before every declaration and before every body expression,
+      // rather than relying on it having "stayed" current since the top of this method: any one
+      // of them may itself force materialization of an outer, already-existing lazy Value (e.g. an
+      // enclosing let-bound or iterator-bound collection), which leaves symbolTable's current
+      // scope pointing away from letScope by the time visit() returns - see
+      // EvaluationVisitor#exitScope(Scope) for why. Each step must start from a known-correct
+      // scope regardless of what the previous one did to the current-scope pointer. Empirically
+      // confirmed: reverting this (and the corresponding fix in visitVariableDeclaration) makes
+      // LazyChainRegressionTest's shadowing test resolve a variable from the wrong enclosing scope
+      // (111 instead of 222).
+      for (MultiModelOCLParser.VariableDeclarationContext varDecl :
+          ctx.variableDeclarations().variableDeclaration()) {
+        symbolTable.enterScope(letScope);
+        visit(varDecl);
+      }
 
-      // Evaluate body, return last expression
       Value result = null;
-      for (OCLParser.ExpCSContext exp : ctx.expCS()) {
+      for (MultiModelOCLParser.ExpCSContext exp : ctx.expCS()) {
+        symbolTable.enterScope(letScope);
         result = visit(exp);
       }
 
       if (result == null) {
-        return error("Let body is empty", ctx);
+        return Value.empty(Type.ANY);
       }
       return result;
     } finally {
-      symbolTable.exitScope();
+      exitScope(letScope);
     }
   }
 
   /** Delegates to letExpCS. */
   @Override
-  public Value visitLetBinding(OCLParser.LetBindingContext ctx) {
+  public Value visitLetBinding(MultiModelOCLParser.LetBindingContext ctx) {
     return visit(ctx.letExpCS());
   }
 
   /** Delegates to collectionLiteralExpCS. */
   @Override
-  public Value visitCollectionLiteral(OCLParser.CollectionLiteralContext ctx) {
+  public Value visitCollectionLiteral(MultiModelOCLParser.CollectionLiteralContext ctx) {
     return visit(ctx.collectionLiteralExpCS());
   }
 
   /** Delegates to typeLiteralCS. */
   @Override
-  public Value visitTypeLiteral(OCLParser.TypeLiteralContext ctx) {
+  public Value visitTypeLiteral(MultiModelOCLParser.TypeLiteralContext ctx) {
     return visit(ctx.typeLiteralExpCS());
   }
 
   /** Delegates to nestedExpCS. */
   @Override
-  public Value visitNested(OCLParser.NestedContext ctx) {
+  public Value visitNested(MultiModelOCLParser.NestedContext ctx) {
     return visit(ctx.nestedExpCS());
   }
 
   /** Delegates to selfExpCS. */
   @Override
-  public Value visitSelf(OCLParser.SelfContext ctx) {
+  public Value visitSelf(MultiModelOCLParser.SelfContext ctx) {
     return visit(ctx.selfExpCS());
   }
 
   /** Delegates to variableExpCS. */
   @Override
-  public Value visitVariable(OCLParser.VariableContext ctx) {
+  public Value visitVariable(MultiModelOCLParser.VariableContext ctx) {
     return visit(ctx.variableExpCS());
-  }
-
-  /**
-   * Checks if two EObjects are related via a Correspondence.
-   *
-   * <p>Searches all Correspondence objects loaded in the VSUM for a relationship between obj1 and
-   * obj2. The correspondence is bidirectional: obj1 can appear in leftEObjects or rightEObjects.
-   *
-   * @param obj1 First object
-   * @param obj2 Second object
-   * @return true if a Correspondence relates obj1 and obj2, false otherwise
-   */
-  private boolean checkCorrespondence(EObject obj1, EObject obj2) {
-    List<EObject> allRoots = specification.getAllRootObjects();
-
-    for (EObject root : allRoots) {
-      if (root.eClass().getName().equals("Correspondences")) {
-
-        EStructuralFeature correspondencesFeature =
-            root.eClass().getEStructuralFeature("correspondences");
-
-        if (correspondencesFeature != null) {
-          Object value = root.eGet(correspondencesFeature);
-          if (value instanceof List) {
-            @SuppressWarnings("unchecked")
-            List<EObject> correspondences = (List<EObject>) value;
-
-            for (EObject correspondence : correspondences) {
-              if (correspondenceContainsBoth(correspondence, obj1, obj2)) {
-                return true;
-              }
-            }
-          }
-        }
-      }
-    }
-
-    return false;
-  }
-
-  /**
-   * Checks if a Correspondence object contains both obj1 and obj2.
-   *
-   * <p>A Correspondence has leftEObjects and rightEObjects features. This method checks if (obj1 in
-   * left AND obj2 in right) OR (obj2 in left AND obj1 in right).
-   *
-   * @param correspondence The Correspondence object to check
-   * @param obj1 First object
-   * @param obj2 Second object
-   * @return true if correspondence relates obj1 and obj2
-   */
-  private boolean correspondenceContainsBoth(EObject correspondence, EObject obj1, EObject obj2) {
-    EStructuralFeature leftFeature = correspondence.eClass().getEStructuralFeature("leftEObjects");
-    EStructuralFeature rightFeature =
-        correspondence.eClass().getEStructuralFeature("rightEObjects");
-
-    if (leftFeature == null || rightFeature == null) {
-      return false;
-    }
-
-    Object leftValue = correspondence.eGet(leftFeature);
-    Object rightValue = correspondence.eGet(rightFeature);
-
-    if (!(leftValue instanceof List) || !(rightValue instanceof List)) {
-      return false;
-    }
-
-    @SuppressWarnings("unchecked")
-    List<EObject> leftObjects = (List<EObject>) leftValue;
-    @SuppressWarnings("unchecked")
-    List<EObject> rightObjects = (List<EObject>) rightValue;
-
-    // CRITICAL: Resolve proxies!
-    List<EObject> resolvedLeft = new ArrayList<>();
-    for (EObject obj : leftObjects) {
-      EObject resolved = org.eclipse.emf.ecore.util.EcoreUtil.resolve(obj, correspondence);
-      resolvedLeft.add(resolved);
-    }
-
-    List<EObject> resolvedRight = new ArrayList<>();
-    for (EObject obj : rightObjects) {
-      EObject resolved = org.eclipse.emf.ecore.util.EcoreUtil.resolve(obj, correspondence);
-      resolvedRight.add(resolved);
-    }
-
-    // Check both directions with resolved objects
-    boolean forwardMatch = resolvedLeft.contains(obj1) && resolvedRight.contains(obj2);
-    boolean reverseMatch = resolvedLeft.contains(obj2) && resolvedRight.contains(obj1);
-
-    return forwardMatch || reverseMatch;
   }
 
   // ==================== Not Yet Implemented Features ====================
@@ -3949,8 +2035,8 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * <p>Not yet implemented - reports error.
    */
   @Override
-  public Value visitMessage(OCLParser.MessageContext ctx) {
-    return error("Message operator '^' not yet implemented", ctx);
+  public Value visitMessage(MultiModelOCLParser.MessageContext ctx) {
+    return Value.empty(Type.ANY);
   }
 
   // ==================== Type-Related Nodes (No Runtime Value)
@@ -3958,7 +2044,7 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
 
   /** Type expressions have no runtime value. */
   @Override
-  public Value visitTypeExpCS(OCLParser.TypeExpCSContext ctx) {
+  public Value visitTypeExpCS(MultiModelOCLParser.TypeExpCSContext ctx) {
     if (ctx.typeNameExpCS() != null) {
       return visit(ctx.typeNameExpCS());
     }
@@ -3970,38 +2056,39 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
 
   /** Type literals have no runtime value. */
   @Override
-  public Value visitTypeLiteralCS(OCLParser.TypeLiteralCSContext ctx) {
+  public Value visitTypeLiteralCS(MultiModelOCLParser.TypeLiteralCSContext ctx) {
     return Value.empty(Type.ANY);
   }
 
   /** Collection types have no runtime value. */
   @Override
-  public Value visitCollectionTypeCS(OCLParser.CollectionTypeCSContext ctx) {
+  public Value visitCollectionTypeCS(MultiModelOCLParser.CollectionTypeCSContext ctx) {
     Type type = nodeTypes.get(ctx);
     return Value.empty(type != null ? type : Type.ANY);
   }
 
   /** Collection type identifiers have no runtime value. */
   @Override
-  public Value visitCollectionTypeIdentifier(OCLParser.CollectionTypeIdentifierContext ctx) {
+  public Value visitCollectionTypeIdentifier(
+      MultiModelOCLParser.CollectionTypeIdentifierContext ctx) {
     return Value.empty(Type.ANY);
   }
 
   /** Primitive types have no runtime value. */
   @Override
-  public Value visitPrimitiveTypeCS(OCLParser.PrimitiveTypeCSContext ctx) {
+  public Value visitPrimitiveTypeCS(MultiModelOCLParser.PrimitiveTypeCSContext ctx) {
     return Value.empty(Type.ANY);
   }
 
   /** Type names have no runtime value. */
   @Override
-  public Value visitTypeNameExpCS(OCLParser.TypeNameExpCSContext ctx) {
+  public Value visitTypeNameExpCS(MultiModelOCLParser.TypeNameExpCSContext ctx) {
     return Value.empty(Type.ANY);
   }
 
   /** Type literal expressions have no runtime value. */
   @Override
-  public Value visitTypeLiteralExpCS(OCLParser.TypeLiteralExpCSContext ctx) {
+  public Value visitTypeLiteralExpCS(MultiModelOCLParser.TypeLiteralExpCSContext ctx) {
     return visit(ctx.typeLiteralCS());
   }
 
@@ -4012,41 +2099,63 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * Error: navigation chain visited without receiver context.
    *
    * <p>This should never be reached - navigation chains should always be visited via {@link
-   * #visitNavigationWithReceiver}.
+   * NavigationEvaluation#navigate}.
    */
   @Override
-  public Value visitNavigationChainCS(OCLParser.NavigationChainCSContext ctx) {
+  public Value visitNavigationChainCS(MultiModelOCLParser.NavigationChainCSContext ctx) {
+    if (ctx.navigationTargetCS() == null) {
+      // '@pre' reached without receiver context — see visitPrimaryWithNav
+      return Value.empty(Type.ANY);
+    }
     return visit(ctx.navigationTargetCS());
   }
 
   /**
    * Error: property access visited without receiver context.
    *
-   * <p>Should be visited via {@link #visitPropertyAccessWithReceiver}.
+   * <p>Should be visited via {@link NavigationEvaluation#navigate}.
    */
   @Override
-  public Value visitPropertyNav(OCLParser.PropertyNavContext ctx) {
-    return error("PropertyNav needs receiver context", ctx);
+  public Value visitPropertyNav(MultiModelOCLParser.PropertyNavContext ctx) {
+    return Value.empty(Type.ANY);
   }
 
   /**
    * Error: operation call visited without receiver context.
    *
-   * <p>Should be visited via {@link #visitOperationCallWithReceiver}.
+   * <p>Should be visited via {@link NavigationEvaluation#navigate}.
    */
   @Override
-  public Value visitOperationNav(OCLParser.OperationNavContext ctx) {
-    return error("OperationNav needs receiver context", ctx);
+  public Value visitOperationNav(MultiModelOCLParser.OperationNavContext ctx) {
+    return Value.empty(Type.ANY);
   }
 
   /**
    * Error: property access visited without receiver.
    *
-   * <p>Should be visited via {@link #visitPropertyAccessWithReceiver}.
+   * <p>Should be visited via {@link NavigationEvaluation#navigate}.
    */
   @Override
-  public Value visitPropertyAccess(OCLParser.PropertyAccessContext ctx) {
-    return error("PropertyAccess needs receiver context", ctx);
+  public Value visitPropertyAccess(MultiModelOCLParser.PropertyAccessContext ctx) {
+    return Value.empty(Type.ANY);
+  }
+
+  /**
+   * Error: lifecycle predicate visited without receiver context.
+   *
+   * <p>Should be visited via {@link NavigationEvaluation#navigate}.
+   */
+  @Override
+  public Value visitLifecycleNav(MultiModelOCLParser.LifecycleNavContext ctx) {
+    return Value.empty(Type.ANY);
+  }
+
+  // ==================== Pre-State Predicates ====================
+
+  /** Evaluates {@code oclIsNew()}. See {@link PreStateEvaluation#isNew}. */
+  @Override
+  public Value visitOclIsNewPred(MultiModelOCLParser.OclIsNewPredContext ctx) {
+    return preStates.isNew(ctx);
   }
 
   // ==================== Miscellaneous ====================
@@ -4058,504 +2167,158 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    * @return Empty value
    */
   @Override
-  public Value visitVariableDeclarations(OCLParser.VariableDeclarationsContext ctx) {
-    for (OCLParser.VariableDeclarationContext varDecl : ctx.variableDeclaration()) {
+  public Value visitVariableDeclarations(MultiModelOCLParser.VariableDeclarationsContext ctx) {
+    for (MultiModelOCLParser.VariableDeclarationContext varDecl : ctx.variableDeclaration()) {
       visit(varDecl);
     }
     return Value.empty(Type.ANY);
   }
 
-  // ==================== Utility Methods ====================
-
-  /**
-   * Sets the token stream for potential future use.
-   *
-   * @param tokens The ANTLR token stream
-   */
-  public void setTokenStream(org.antlr.v4.runtime.TokenStream tokens) {
-    this.tokens = tokens;
-  }
-
-  /**
-   * Normalizes a type to its singleton ctype.
-   *
-   * <p>Every expression has a ctype χ = τ[l,r](μ,ω). Bare primitive types (INTEGER, STRING, etc.)
-   * and bare metaclass types are implicitly ¡T![1,1]. This method makes that wrapping explicit so
-   * all downstream operations can rely on it.
-   *
-   * <p>Multi-valued collections ({T}, [T], etc.) are returned unchanged.
-   *
-   * @param t the type to normalize
-   * @return ¡t! if t is a bare scalar, t unchanged if already wrapped
-   */
-  private Type normalizeToSingleton(Type t) {
-    if (t == Type.ERROR || t == Type.ANY) {
-      return t;
-    }
-    if (t.isCollection()) {
-      return t;
-    } // {T}, [T], <T>, {{T}} — already proper ctype
-    if (t.isSingleton()) {
-      return t;
-    } // !T! — already wrapped
-    if (t.isOptional()) {
-      return t;
-    } // ?T? — already wrapped
-    return Type.singleton(t); // bare INTEGER, STRING, cad::Sphere → !T!
-  }
-
-  /**
-   * Unwraps one level of collection/singleton to get the scalar member type.
-   *
-   * <p>Used when an operation needs to work on the member type τ of a ctype χ = τ[l,r].
-   *
-   * @param t the ctype to unwrap
-   * @return the member type τ, or t if it has no wrapper
-   */
-  private Type unwrapOne(Type t) {
-    if (t == Type.ERROR || t == Type.ANY) {
-      return t;
-    }
-    if (t.isCollection() || t.isSingleton() || t.isOptional()) {
-      return t.getElementType();
-    }
-    return t; // bare type — already scalar
-  }
-
-  /**
-   * Evaluates the {@code asSet()} conversion operation on a collection receiver.
-   *
-   * <p>Converts the receiver collection to a {@code Set} by wrapping its elements in a new {@code
-   * Set}-typed value and removing duplicates via {@link Value#removeDuplicates()}. The element type
-   * is preserved.
-   *
-   * <p>Example: {@code Sequence{1, 2, 2, 3}->asSet()} yields {@code Set{1, 2, 3}}
-   *
-   * @param ctx the parse tree node for the {@code asSet()} operation
-   * @return a {@code Set} containing the receiver's elements with duplicates removed
-   */
-  @Override
-  public Value visitAsSetOp(OCLParser.AsSetOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<OCLElement> elements = new ArrayList<>(receiver.getElements());
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Value result = Value.of(elements, Type.set(elemType));
-    return result.removeDuplicates();
-  }
-
-  /**
-   * Evaluates the {@code asBag()} conversion operation on a collection receiver.
-   *
-   * <p>Converts the receiver collection to a {@code Bag} by wrapping its elements in a new {@code
-   * Bag}-typed value. All elements including duplicates are preserved; no deduplication is
-   * performed. The element type is preserved.
-   *
-   * <p>Example: {@code Set{1, 2, 3}->asBag()} yields {@code Bag{1, 2, 3}}
-   *
-   * @param ctx the parse tree node for the {@code asBag()} operation
-   * @return a {@code Bag} containing all elements of the receiver, including duplicates
-   */
-  @Override
-  public Value visitAsBagOp(OCLParser.AsBagOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<OCLElement> elements = new ArrayList<>(receiver.getElements());
-    Type elemType = receiver.getRuntimeType().getElementType();
-    return Value.of(elements, Type.bag(elemType));
-  }
-
-  /**
-   * Evaluates the {@code asSequence()} conversion operation on a collection receiver.
-   *
-   * <p>Converts the receiver collection to a {@code Sequence} by wrapping its elements in a new
-   * {@code Sequence}-typed value. Element order and duplicates are preserved as-is from the
-   * receiver. The element type is preserved.
-   *
-   * <p>Example: {@code Set{3, 1, 2}->asSequence()} yields {@code Sequence{3, 1, 2}}
-   *
-   * @param ctx the parse tree node for the {@code asSequence()} operation
-   * @return a {@code Sequence} containing all elements of the receiver in their current order,
-   *     including any duplicates
-   */
-  @Override
-  public Value visitAsSequenceOp(OCLParser.AsSequenceOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<OCLElement> elements = new ArrayList<>(receiver.getElements());
-    Type elemType = receiver.getRuntimeType().getElementType();
-    return Value.of(elements, Type.sequence(elemType));
-  }
-
-  /**
-   * Evaluates the {@code asOrderedSet()} conversion operation on a collection receiver.
-   *
-   * <p>Converts the receiver collection to an {@code OrderedSet} by wrapping its elements in a new
-   * {@code OrderedSet}-typed value and removing duplicates via {@link Value#removeDuplicates()},
-   * preserving the relative order of first occurrences. The element type is preserved.
-   *
-   * <p>Example: {@code Sequence{3, 1, 2, 1}->asOrderedSet()} yields {@code OrderedSet{3, 1, 2}}
-   *
-   * @param ctx the parse tree node for the {@code asOrderedSet()} operation
-   * @return an {@code OrderedSet} containing the receiver's elements in their original order with
-   *     duplicates removed
-   */
-  @Override
-  public Value visitAsOrderedSetOp(OCLParser.AsOrderedSetOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    List<OCLElement> elements = new ArrayList<>(receiver.getElements());
-    Type elemType = receiver.getRuntimeType().getElementType();
-    Value result = Value.of(elements, Type.orderedSet(elemType));
-    return result.removeDuplicates();
-  }
-
-  /**
-   * Evaluates the {@code at()} operation on a String or ordered collection receiver.
-   *
-   * <p>Retrieves the element at the given 1-based index. Two receiver kinds are supported:
-   *
-   * <ul>
-   *   <li><b>String</b> — returns the character at position {@code index} as a singleton {@code
-   *       STRING}. Valid range: {@code [1, length]}.
-   *   <li><b>Ordered collection</b> — returns the element at position {@code index} as a singleton
-   *       of the collection's element type. Valid range: {@code [1, size]}.
-   * </ul>
-   *
-   * <p>Example: {@code Sequence{10, 20, 30}->at(2)} yields {@code 20}<br>
-   * Example: {@code 'hello'->at(1)} yields {@code 'h'}
-   *
-   * @param ctx the parse tree node for the {@code at()} operation, including the index argument
-   *     expression
-   * @return a singleton value containing the element or character at the given position; or an
-   *     error value if the index is not a singleton {@code Integer}, or the index is out of bounds
-   *     for the receiver
-   */
-  @Override
-  public Value visitAtOp(OCLParser.AtOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value indexVal = visit(ctx.index);
-
-    if (indexVal.size() != 1) {
-      return error("at() requires singleton index", ctx);
-    }
-
-    Integer index = indexVal.getElements().get(0).tryGetInt();
-    if (index == null) {
-      return error("at() index must be Integer", ctx);
-    }
-
-    // String case
-    String str = receiver.isEmpty() ? null : receiver.getElements().get(0).tryGetString();
-    if (str != null) {
-      if (index < 1 || index > str.length()) {
-        return error("at() index out of bounds for String", ctx);
-      }
-      return Value.stringValue(String.valueOf(str.charAt(index - 1)));
-    }
-
-    // Collection case (1-based)
-    if (index < 1 || index > receiver.size()) {
-      return error("at() index out of bounds", ctx);
-    }
-    OCLElement elem = receiver.getElements().get(index - 1);
-    Type elemType = receiver.getRuntimeType().getElementType();
-    return new Value(List.of(elem), Type.singleton(elemType));
-  }
-
-  /**
-   * Evaluates the {@code subSequence()} operation on an ordered collection receiver.
-   *
-   * <p>Returns a contiguous sub-collection from the receiver using 1-based, inclusive bounds {@code
-   * [start, end]}. The result preserves the receiver's collection kind and element type.
-   *
-   * <p>Example: {@code Sequence{10, 20, 30, 40}->subSequence(2, 3)} yields {@code Sequence{20, 30}}
-   *
-   * @param ctx the parse tree node for the {@code subSequence()} operation, including the start and
-   *     end bound expressions
-   * @return a collection of the same kind as the receiver containing the elements at positions
-   *     {@code start} through {@code end} inclusive; or an error value if either bound is not a
-   *     singleton {@code Integer}, or the bounds are out of range ({@code start < 1}, {@code end >
-   *     size}, or {@code start > end})
-   */
-  @Override
-  public Value visitSubSequenceOp(OCLParser.SubSequenceOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value startVal = visit(ctx.start);
-    Value endVal = visit(ctx.end);
-
-    if (startVal.size() != 1 || endVal.size() != 1) {
-      return error("subSequence() requires singleton bounds", ctx);
-    }
-
-    Integer start = startVal.getElements().get(0).tryGetInt();
-    Integer end = endVal.getElements().get(0).tryGetInt();
-
-    if (start == null || end == null) {
-      return error("subSequence() bounds must be Integer", ctx);
-    }
-
-    if (start < 1 || end > receiver.size() || start > end) {
-      return error("subSequence() bounds out of range", ctx);
-    }
-
-    // 1-based, inclusive on both ends
-    List<OCLElement> sub = receiver.getElements().subList(start - 1, end);
-    return Value.of(new ArrayList<>(sub), receiver.getRuntimeType());
-  }
-
-  /**
-   * Evaluates the {@code characters()} operation on a String receiver.
-   *
-   * <p>Splits the receiver string into its individual characters and returns them as a {@code
-   * Sequence<String>}, preserving order and allowing duplicates.
-   *
-   * <p>Example: {@code 'hello'->characters()} yields {@code Sequence{'h','e','l','l','o'}}
-   *
-   * @param ctx the parse tree node for the {@code characters()} operation
-   * @return a {@code Sequence<String>} of single-character strings in source order; or an error
-   *     value if the receiver is not a singleton {@code String}
-   */
-  @Override
-  public Value visitCharactersOp(OCLParser.CharactersOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.size() != 1) {
-      return error("characters() requires singleton String receiver", ctx);
-    }
-    String str = receiver.getElements().get(0).tryGetString();
-    if (str == null) {
-      return error("characters() requires String receiver", ctx);
-    }
-    List<OCLElement> chars = new ArrayList<>();
-    for (char c : str.toCharArray()) {
-      chars.add(new OCLElement.StringValue(String.valueOf(c)));
-    }
-    return Value.of(chars, Type.sequence(Type.STRING));
-  }
-
-  /**
-   * Evaluates the {@code tokenize()} operation on a String receiver.
-   *
-   * <p>Splits the receiver string on each literal occurrence of the delimiter string, returning the
-   * resulting tokens as a {@code Sequence<String>}. The delimiter is treated as a plain substring
-   * (not a regex) via {@link java.util.regex.Pattern#quote}. Trailing empty tokens are preserved
-   * ({@code limit = -1}). If the delimiter is empty, the receiver string is returned as a
-   * single-element sequence.
-   *
-   * <p>Example: {@code 'a,b,,c'->tokenize(',')} yields {@code Sequence{'a','b','','c'}}
-   *
-   * @param ctx the parse tree node for the {@code tokenize()} operation, including the delimiter
-   *     argument expression
-   * @return a {@code Sequence<String>} of tokens produced by splitting on the delimiter; or an
-   *     error value if the receiver or delimiter is not a singleton {@code String}
-   */
-  @Override
-  public Value visitTokenizeOp(OCLParser.TokenizeOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    if (receiver.size() != 1) {
-      return error("tokenize() requires singleton String receiver", ctx);
-    }
-    String str = receiver.getElements().get(0).tryGetString();
-    if (str == null) {
-      return error("tokenize() requires String receiver", ctx);
-    }
-    Value argVal = visit(ctx.arg);
-    if (argVal.size() != 1) {
-      return error("tokenize() requires singleton String delimiter", ctx);
-    }
-    String delimiter = argVal.getElements().get(0).tryGetString();
-    if (delimiter == null) {
-      return error("tokenize() delimiter must be String", ctx);
-    }
-    List<OCLElement> tokens = new ArrayList<>();
-    if (delimiter.isEmpty()) {
-      tokens.add(new OCLElement.StringValue(str));
-    } else {
-      for (String token : str.split(java.util.regex.Pattern.quote(delimiter), -1)) {
-        tokens.add(new OCLElement.StringValue(token));
-      }
-    }
-    return Value.of(tokens, Type.sequence(Type.STRING));
-  }
-
-  /**
-   * Evaluates the {@code intersection()} operation on a collection receiver.
-   *
-   * <p>Returns a collection containing only those elements of the receiver that are also present in
-   * the argument collection, tested via {@link Value#includes}. The result type is taken from the
-   * type-checker annotation on the node if available, falling back to the receiver's runtime type.
-   * If the result type enforces uniqueness (e.g. {@code Set}), duplicates are removed after
-   * construction.
-   *
-   * <p>Example: {@code Set{1, 2, 3}->intersection(Set{2, 3, 4})} yields {@code Set{2, 3}}
-   *
-   * @param ctx the parse tree node for the {@code intersection()} operation, including the argument
-   *     expression
-   * @return a collection containing all elements present in both the receiver and the argument,
-   *     deduplicated if the result type requires uniqueness
-   */
-  @Override
-  public Value visitIntersectionOp(OCLParser.IntersectionOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    Value arg = visit(ctx.arg);
-
-    List<OCLElement> results = new ArrayList<>();
-    for (OCLElement elem : receiver.getElements()) {
-      if (arg.includes(elem)) {
-        results.add(elem);
-      }
-    }
-
-    Type resultType = nodeTypes.get(ctx);
-    Value result = Value.of(results, resultType != null ? resultType : receiver.getRuntimeType());
-
-    // Remove duplicates if result is unique
-    if (result.getRuntimeType().isUnique()) {
-      result = result.removeDuplicates();
-    }
-    return result;
-  }
-
-  /**
-   * Evaluates the {@code toInteger()} conversion operation on a String receiver.
-   *
-   * <p>Parses the receiver string as a decimal integer using {@link Integer#parseInt}, trimming
-   * leading and trailing whitespace before parsing. The result is returned as an {@code INTEGER}
-   * singleton.
-   *
-   * <p>Example: {@code ' 42 '->toInteger()} yields {@code 42}
-   *
-   * @param ctx the parse tree node for the {@code toInteger()} operation
-   * @return a singleton {@code INTEGER} value parsed from the receiver string; or an error value if
-   *     the receiver is not a singleton {@code String} or the string cannot be parsed as a decimal
-   *     integer
-   */
-  @Override
-  public Value visitToIntegerOp(OCLParser.ToIntegerOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    String str = receiver.getElements().get(0).tryGetString();
-    if (str == null) return error("toInteger() requires String receiver", ctx);
-    try {
-      return Value.intValue(Integer.parseInt(str.trim()));
-    } catch (NumberFormatException e) {
-      return error("toInteger() cannot parse: " + str, ctx);
-    }
-  }
-
-  /**
-   * Evaluates the {@code toReal()} conversion operation on a String receiver.
-   *
-   * <p>Parses the receiver string as a floating-point number using {@link Double#parseDouble},
-   * trimming leading and trailing whitespace before parsing. The result is returned as a {@code
-   * DOUBLE} singleton.
-   *
-   * <p>Example: {@code ' 3.14 '->toReal()} yields {@code 3.14}
-   *
-   * @param ctx the parse tree node for the {@code toReal()} operation
-   * @return a singleton {@code DOUBLE} value parsed from the receiver string; or an error value if
-   *     the receiver is not a singleton {@code String} or the string cannot be parsed as a
-   *     floating-point number
-   */
-  @Override
-  public Value visitToRealOp(OCLParser.ToRealOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    String str = receiver.getElements().get(0).tryGetString();
-    if (str == null) return error("toReal() requires String receiver", ctx);
-    try {
-      return Value.doubleValue(Double.parseDouble(str.trim()));
-    } catch (NumberFormatException e) {
-      return error("toReal() cannot parse: " + str, ctx);
-    }
-  }
-
-  /**
-   * Evaluates the {@code substituteAll()} operation on a String receiver.
-   *
-   * <p>Replaces every literal occurrence of the pattern string within the receiver with the
-   * replacement string using {@link String#replace}. No regex interpretation is applied — the
-   * pattern is matched as a plain substring. If the pattern is not found, the receiver string is
-   * returned unchanged.
-   *
-   * <p>Example: {@code 'abcabc'->substituteAll('b', 'X')} yields {@code 'aXcaXc'}
-   *
-   * @param ctx the parse tree node for the {@code substituteAll()} operation, including the pattern
-   *     and replacement argument expressions
-   * @return a singleton {@code STRING} value with all occurrences of the pattern replaced, or the
-   *     original string if the pattern is not found; or an error value if the receiver, pattern, or
-   *     replacement is not a singleton {@code String}
-   */
-  @Override
-  public Value visitSubstituteAllOp(OCLParser.SubstituteAllOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    String str = receiver.getElements().get(0).tryGetString();
-    if (str == null) return error("substituteAll() requires String receiver", ctx);
-    Value patternVal = visit(ctx.pattern);
-    Value replacementVal = visit(ctx.replacement);
-    String pattern = patternVal.getElements().get(0).tryGetString();
-    String replacement = replacementVal.getElements().get(0).tryGetString();
-    if (pattern == null || replacement == null)
-      return error("substituteAll() requires String arguments", ctx);
-    return Value.stringValue(str.replace(pattern, replacement));
-  }
-
-  /**
-   * Evaluates the {@code substituteFirst()} operation on a String receiver.
-   *
-   * <p>Replaces the first literal occurrence of the pattern string within the receiver with the
-   * replacement string. Unlike {@code replaceAll()}, no regex interpretation is applied — the
-   * pattern is matched as a plain substring via {@link String#indexOf}. If the pattern is not
-   * found, the receiver string is returned unchanged.
-   *
-   * <p>Example: {@code 'abcabc'->substituteFirst('b', 'X')} yields {@code 'aXcabc'}
-   *
-   * @param ctx the parse tree node for the {@code substituteFirst()} operation, including the
-   *     pattern and replacement argument expressions
-   * @return a singleton {@code STRING} value with the first occurrence of the pattern replaced, or
-   *     the original string if the pattern is not found; or an error value if the receiver,
-   *     pattern, or replacement is not a singleton {@code String}
-   */
-  @Override
-  public Value visitSubstituteFirstOp(OCLParser.SubstituteFirstOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    String str = receiver.getElements().get(0).tryGetString();
-    if (str == null) return error("substituteFirst() requires String receiver", ctx);
-    Value patternVal = visit(ctx.pattern);
-    Value replacementVal = visit(ctx.replacement);
-    String pattern = patternVal.getElements().get(0).tryGetString();
-    String replacement = replacementVal.getElements().get(0).tryGetString();
-    if (pattern == null || replacement == null)
-      return error("substituteFirst() requires String arguments", ctx);
-    int idx = str.indexOf(pattern);
-    if (idx == -1) return Value.stringValue(str);
-    return Value.stringValue(
-        str.substring(0, idx) + replacement + str.substring(idx + pattern.length()));
-  }
-
-  /**
-   * Evaluates the {@code matches()} operation on a String receiver.
-   *
-   * <p>Tests whether the receiver string matches the given regular expression pattern using {@link
-   * String#matches}, which requires the pattern to match the entire string. Both the receiver and
-   * the argument must be singleton {@code String} values.
-   *
-   * <p>Example: {@code 'hello123'->matches('[a-z]+\\d+')} yields {@code true}
-   *
-   * @param ctx the parse tree node for the {@code matches()} operation, including the pattern
-   *     argument expression
-   * @return a singleton {@code BOOLEAN} value — {@code true} if the receiver string matches the
-   *     entire pattern, {@code false} otherwise; or an error value if the receiver or argument is
-   *     not a singleton {@code String}
-   */
-  @Override
-  public Value visitMatchesOp(OCLParser.MatchesOpContext ctx) {
-    Value receiver = receiverStack.peek();
-    String str = receiver.getElements().get(0).tryGetString();
-    if (str == null) return error("matches() requires String receiver", ctx);
-    Value argVal = visit(ctx.arg);
-    String pattern = argVal.getElements().get(0).tryGetString();
-    if (pattern == null) return error("matches() requires String pattern", ctx);
-    return Value.boolValue(str.matches(pattern));
-  }
-
   /** Whitespace node - no value. */
   @Override
-  public Value visitOnespace(OCLParser.OnespaceContext ctx) {
+  public Value visitOnespace(MultiModelOCLParser.OnespaceContext ctx) {
     return Value.empty(Type.ANY);
+  }
+
+  /** Evaluates {@code asSet()}; see {@link CollectionOperationEvaluation}. */
+  @Override
+  public Value visitAsSetOp(MultiModelOCLParser.AsSetOpContext ctx) {
+    return collections.asSet(ctx);
+  }
+
+  /** Evaluates {@code asBag()}; see {@link CollectionOperationEvaluation}. */
+  @Override
+  public Value visitAsBagOp(MultiModelOCLParser.AsBagOpContext ctx) {
+    return collections.asBag(ctx);
+  }
+
+  /** Evaluates {@code asSequence()}; see {@link CollectionOperationEvaluation}. */
+  @Override
+  public Value visitAsSequenceOp(MultiModelOCLParser.AsSequenceOpContext ctx) {
+    return collections.asSequence(ctx);
+  }
+
+  /** Evaluates {@code asOrderedSet()}; see {@link CollectionOperationEvaluation}. */
+  @Override
+  public Value visitAsOrderedSetOp(MultiModelOCLParser.AsOrderedSetOpContext ctx) {
+    return collections.asOrderedSet(ctx);
+  }
+
+  /** Evaluates {@code at()}; see {@link CollectionOperationEvaluation}. */
+  @Override
+  public Value visitAtOp(MultiModelOCLParser.AtOpContext ctx) {
+    return collections.at(ctx);
+  }
+
+  /** Evaluates {@code subSequence()}; see {@link CollectionOperationEvaluation}. */
+  @Override
+  public Value visitSubSequenceOp(MultiModelOCLParser.SubSequenceOpContext ctx) {
+    return collections.subSequence(ctx);
+  }
+
+  /** Evaluates {@code characters()}; see {@link StringOperationEvaluation}. */
+  @Override
+  public Value visitCharactersOp(MultiModelOCLParser.CharactersOpContext ctx) {
+    return strings.characters(ctx);
+  }
+
+  /** Evaluates {@code tokenize()}; see {@link StringOperationEvaluation}. */
+  @Override
+  public Value visitTokenizeOp(MultiModelOCLParser.TokenizeOpContext ctx) {
+    return strings.tokenize(ctx);
+  }
+
+  /** Evaluates {@code intersection()}; see {@link CollectionOperationEvaluation}. */
+  @Override
+  public Value visitIntersectionOp(MultiModelOCLParser.IntersectionOpContext ctx) {
+    return collections.intersection(ctx);
+  }
+
+  /** Evaluates {@code toInteger()}; see {@link StringOperationEvaluation}. */
+  @Override
+  public Value visitToIntegerOp(MultiModelOCLParser.ToIntegerOpContext ctx) {
+    return strings.toInteger(ctx);
+  }
+
+  /** Evaluates {@code toReal()}; see {@link StringOperationEvaluation}. */
+  @Override
+  public Value visitToRealOp(MultiModelOCLParser.ToRealOpContext ctx) {
+    return strings.toReal(ctx);
+  }
+
+  /** Evaluates {@code substituteAll()}; see {@link StringOperationEvaluation}. */
+  @Override
+  public Value visitSubstituteAllOp(MultiModelOCLParser.SubstituteAllOpContext ctx) {
+    return strings.substituteAll(ctx);
+  }
+
+  /** Evaluates {@code substituteFirst()}; see {@link StringOperationEvaluation}. */
+  @Override
+  public Value visitSubstituteFirstOp(MultiModelOCLParser.SubstituteFirstOpContext ctx) {
+    return strings.substituteFirst(ctx);
+  }
+
+  /** Evaluates {@code matches()}; see {@link StringOperationEvaluation}. */
+  @Override
+  public Value visitMatchesOp(MultiModelOCLParser.MatchesOpContext ctx) {
+    return strings.matches(ctx);
+  }
+
+  /** Exposes this visitor's state to the operation-family evaluators. */
+  private final class EvaluationContext implements OperationEvaluationContext {
+    @Override
+    public Value receiver() {
+      return receiverStack.peek();
+    }
+
+    @Override
+    public Value evaluate(ParserRuleContext expression) {
+      return visit(expression);
+    }
+
+    @Override
+    public Value evaluateWithReceiver(Value receiver, ParserRuleContext node) {
+      receiverStack.push(receiver);
+      try {
+        return visit(node);
+      } finally {
+        receiverStack.pop();
+      }
+    }
+
+    @Override
+    public Value evaluateChildrenWithReceiver(Value receiver, ParserRuleContext node) {
+      receiverStack.push(receiver);
+      try {
+        return visitChildren(node);
+      } finally {
+        receiverStack.pop();
+      }
+    }
+
+    @Override
+    public void error(ParserRuleContext ctx, String message) {
+      reportError(ctx, message);
+    }
+
+    @Override
+    public boolean mayReportErrors(ParserRuleContext expression) {
+      return !errorFreeAnalysis.cannotReportErrors(expression);
+    }
+
+    @Override
+    public Type nodeType(ParserRuleContext ctx) {
+      return nodeTypes.get(ctx);
+    }
+
+    @Override
+    public SymbolTable symbolTable() {
+      return symbolTable;
+    }
+
+    @Override
+    public Environment environment() {
+      return environment;
+    }
   }
 }

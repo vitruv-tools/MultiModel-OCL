@@ -1,0 +1,133 @@
+# Characterization snapshot of the type checker's error-recovery diagnostics (RecoveryDiagnosticsTest).
+# Each case: "### <name>", the invariant body (appended to "context family::Member inv:" plus a new line
+# and two spaces), then one "=> " line per diagnostic:
+# <line>:<column>-<endLine>:<endColumn> <severity> <source> code=<errorCode> fix=<suggestion> | <message>
+# Lines starting with "# " are comments; empty lines are ignored.
+
+### undefinedVariableWithSuggestion
+selff.firstName == "Homer"
+=> 2:2-2:7 ERROR type-checker code=null fix=self | Undefined variable 'selff' — did you mean 'self'?
+
+### undefinedVariable
+foo == 1
+=> 2:2-2:5 ERROR type-checker code=null fix=null | Undefined variable: foo
+
+### missingLogicalOperatorBetweenSpecExpressions
+self.firstName == "a" self.firstName == "b"
+=> 2:24-2:28 ERROR type-checker code=null fix=null | Missing logical operator before this expression — did you mean 'and', 'or', or 'implies'?
+
+### missingLogicalOperatorBeforeLiteral
+self.firstName == "a" "b" == "c"
+=> 2:24-2:27 ERROR type-checker code=null fix=null | Missing logical operator before this expression — did you mean 'and', 'or', or 'implies'?
+
+### missingLogicalOperatorBeforeNot
+true not false
+=> 2:7-2:10 ERROR type-checker code=null fix=null | Missing logical operator before this expression — did you mean 'and', 'or', or 'implies'?
+
+### equalityOnCollections
+persons::Person.allInstances() == persons::Person.allInstances()
+=> 2:2-2:66 ERROR type-checker code=null fix=null | Equality requires single values, not collections: <persons::Person> and <persons::Person>
+
+### invalidOperandInParentheses
+(self.firstName == ) and true
+=> 2:18-2:20 ERROR type-checker code=null fix=null | Missing or invalid operand for '==' — right-hand operand is missing or invalid
+
+### invalidOperatorSequenceNotEquals
+1 <> 2
+=> 2:4-2:6 ERROR type-checker code=null fix=null | Invalid operator `<>` — did you mean `!=`? (OCL standard `<>` is not supported)
+
+### invalidOperatorSequence
+1 ** 2
+=> 2:4-2:6 ERROR type-checker code=null fix=null | Invalid operator `**`
+
+### invalidOperatorSequencePlusMinus
+1 +- 2
+=> 2:4-2:6 ERROR type-checker code=null fix=null | Invalid operator `+-` — use `+` or `-` as separate operators
+
+### singleEquals
+self.firstName = "Homer"
+=> 2:17-2:18 ERROR type-checker code=null fix=== | Use '==' for equality comparison, not '='
+
+### tripleEquals
+self.firstName === "Homer"
+=> 2:17-2:20 ERROR type-checker code=null fix=== | Invalid operator '===' — did you mean '=='?
+
+### impliesLeftNotBoolean
+1 implies true
+=> 2:2-2:3 ERROR type-checker code=null fix=null | Left operand of 'implies' must be Boolean, got Integer
+
+### impliesRightNotBoolean
+true implies 1
+=> 2:15-2:16 ERROR type-checker code=null fix=null | Right operand of 'implies' must be Boolean, got Integer
+
+### iteratorWithoutBody
+persons::Person.allInstances().select(x).notEmpty()
+=> 2:33-2:42 ERROR type-checker code=null fix=null | 'select' requires '| <body>' after the iterator variable(s)
+
+### noArgumentOperationWithArguments
+persons::Person.allInstances().size(1) > 0
+=> 2:33-2:40 ERROR type-checker code=null fix=null | 'size' takes no arguments
+
+### operationWithoutParentheses
+persons::Person.allInstances().size > 0
+=> 2:33-2:37 ERROR type-checker code=null fix=size() | 'size' is an operation — add parentheses: 'size()'
+
+### operationWithArgumentsWithoutParentheses
+5.div > 1
+=> 2:4-2:7 ERROR type-checker code=null fix=div(...) | 'div' is an operation that requires arguments — use 'div(...)'
+
+### missingRightOperandBeforeParenthesis
+self.firstName == )
+=> 2:17-2:19 ERROR type-checker code=null fix=null | Missing right-hand operand for '=='
+
+### missingRightOperandAtEnd
+self.firstName <
+=> 2:17-2:18 ERROR type-checker code=null fix=null | Missing right-hand operand for '<'
+
+### unknownBinaryOperatorWithSuggestion
+true andd false
+=> 2:7-2:11 ERROR type-checker code=null fix=and | Unknown operator 'andd' — did you mean 'and'?
+
+### unknownBinaryOperator
+1 foo 2
+=> 2:4-2:7 ERROR type-checker code=null fix=or | Unknown operator 'foo' — this operator does not exist
+
+### unknownOperation
+persons::Person.allInstances().sizee() > 0
+=> 2:33-2:38 ERROR type-checker code=null fix=size | Unknown operation 'sizee' — did you mean 'size'?
+
+### unknownOperationFarAway
+persons::Person.allInstances().zzzzzzzzzz() > 0
+=> 2:33-2:43 ERROR type-checker code=null fix=size | Unknown operation 'zzzzzzzzzz' — this operation does not exist
+
+### unknownOperationOtherCase
+persons::Person.allInstances().SIZE() > 0
+=> 2:33-2:37 ERROR type-checker code=null fix=size | Unknown operation 'SIZE' — did you mean 'size'?
+
+### unknownBinaryOperatorOtherCase
+true ANDD false
+=> 2:7-2:11 ERROR type-checker code=null fix=and | Unknown operator 'ANDD' — did you mean 'and'?
+
+### undefinedVariableOtherCase
+Self.firstName == "a"
+=> 2:2-2:6 ERROR type-checker code=null fix=self | Undefined variable 'Self' — did you mean 'self'?
+
+### unknownBinaryOperatorTieGoesToFirstCandidate
+true nor false
+=> 2:7-2:10 ERROR type-checker code=null fix=or | Unknown operator 'nor' — did you mean 'or'?
+
+### typeOperationWithoutType
+self.oclIsKindOf()
+=> 2:18-2:19 ERROR type-checker code=null fix=null | Missing logical operator before this expression — did you mean 'and', 'or', or 'implies'?
+
+### typeOperationWithUnknownType
+self.oclAsType(Nope)
+=> 2:17--1:-1 ERROR type-checker code=null fix=null | Unknown type: Nope
+
+### typeOperationWithUnknownElementType
+self.oclIsTypeOf(Set(Nope))
+=> 2:23--1:-1 ERROR type-checker code=null fix=null | Unknown type: Nope
+
+### letWithUnknownDeclaredType
+let x : Nope = 1 in x == 1
+=> 2:10--1:-1 ERROR type-checker code=null fix=null | Unknown type: Nope

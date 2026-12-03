@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,11 +10,22 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.symboltable;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
 import org.eclipse.emf.ecore.EClass;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapperInterface;
-import tools.vitruv.multimodelocl.typechecker.Type;
+import org.eclipse.emf.ecore.EClassifier;
+import org.eclipse.emf.ecore.EEnum;
+import org.eclipse.emf.ecore.EPackage;
+import tools.vitruv.multimodelocl.model.EcoreLookup;
+import tools.vitruv.multimodelocl.model.ModelAccess;
+import tools.vitruv.multimodelocl.types.Type;
 
 /**
  * Default implementation of the {@link SymbolTable} interface.
@@ -22,8 +33,8 @@ import tools.vitruv.multimodelocl.typechecker.Type;
  * <p>This implementation maintains a hierarchy of {@link Scope}s and starts with a {@link
  * GlobalScope} as the initial and current scope.
  *
- * <p>Variables are defined in the currently active scope, whereas types and operations are always
- * defined in the global scope.
+ * <p>Variables are defined in the currently active scope, whereas types are always defined in the
+ * global scope.
  *
  * <p>The symbol table also provides a unified lookup mechanism for semantic {@link Type}s,
  * including primitive OCL types and metamodel-based types.
@@ -42,7 +53,7 @@ public class SymbolTableImpl implements SymbolTable {
    *
    * <p>Used to resolve qualified metamodel types (e.g., {@code Metamodel::Class}).
    */
-  private final MetamodelWrapperInterface wrapper;
+  private final ModelAccess wrapper;
 
   /** The currently active scope. */
   private Scope currentScope;
@@ -54,31 +65,17 @@ public class SymbolTableImpl implements SymbolTable {
    *
    * @param wrapper the metamodel wrapper used to resolve metamodel types
    */
-  public SymbolTableImpl(MetamodelWrapperInterface wrapper) {
+  public SymbolTableImpl(ModelAccess wrapper) {
     this.globalScope = new GlobalScope();
     this.currentScope = globalScope;
     this.wrapper = wrapper;
   }
 
-  /**
-   * Pushes the given scope onto the scope stack, making it the current active scope.
-   *
-   * <p>All subsequent symbol lookups and definitions operate within {@code newScope} until {@link
-   * #exitScope()} is called.
-   *
-   * @param newScope the scope to enter; must not be {@code null}
-   */
   @Override
   public void enterScope(Scope newScope) {
     currentScope = newScope;
   }
 
-  /**
-   * Pops the current scope, restoring the enclosing scope as the active scope.
-   *
-   * <p>If the current scope has no enclosing scope (i.e. it is the global root scope), the call is
-   * a no-op and the current scope remains unchanged.
-   */
   @Override
   public void exitScope() {
     if (currentScope.getEnclosingScope() != null) {
@@ -86,114 +83,32 @@ public class SymbolTableImpl implements SymbolTable {
     }
   }
 
-  /**
-   * Defines a variable symbol in the current active scope.
-   *
-   * <p>Delegates to {@link Scope#defineVariable} on the current scope. If a symbol with the same
-   * name already exists in the current scope, the behaviour is determined by the scope
-   * implementation.
-   *
-   * @param symbol the variable symbol to define; must not be {@code null}
-   */
   @Override
   public void defineVariable(VariableSymbol symbol) {
     currentScope.defineVariable(symbol);
   }
 
-  /**
-   * Defines a type symbol in the global scope.
-   *
-   * <p>Type definitions are always registered at the global scope level, regardless of the current
-   * active scope, ensuring that type names are universally visible throughout the entire constraint
-   * expression.
-   *
-   * @param symbol the type symbol to define; must not be {@code null}
-   */
   @Override
   public void defineType(TypeSymbol symbol) {
     // Types are only defined in the global scope
     globalScope.defineType(symbol);
   }
 
-  /**
-   * Defines an operation symbol in the global scope.
-   *
-   * <p>Operation definitions are always registered at the global scope level, regardless of the
-   * current active scope, ensuring that operation names are universally visible throughout the
-   * entire constraint expression.
-   *
-   * @param symbol the operation symbol to define; must not be {@code null}
-   */
-  @Override
-  public void defineOperation(OperationSymbol symbol) {
-    // Operations are only defined in the global scope
-    globalScope.defineOperation(symbol);
-  }
-
-  /**
-   * Resolves a variable symbol by name, searching from the current active scope outward.
-   *
-   * <p>Delegates to {@link Scope#resolveVariable} on the current scope, which walks the enclosing
-   * scope chain until the variable is found or the global scope is exhausted.
-   *
-   * @param name the name of the variable to resolve
-   * @return the matching {@link VariableSymbol}, or {@code null} if not found
-   */
   @Override
   public VariableSymbol resolveVariable(String name) {
     return currentScope.resolveVariable(name);
   }
 
-  /**
-   * Resolves a type symbol by name, searching from the current active scope outward.
-   *
-   * <p>Delegates to {@link Scope#resolveType} on the current scope, which walks the enclosing scope
-   * chain until the type is found or the global scope is exhausted.
-   *
-   * @param name the name of the type to resolve
-   * @return the matching {@link TypeSymbol}, or {@code null} if not found
-   */
   @Override
   public TypeSymbol resolveType(String name) {
     return currentScope.resolveType(name);
   }
 
-  /**
-   * Resolves an operation symbol by name, searching from the current active scope outward.
-   *
-   * <p>Delegates to {@link Scope#resolveOperation} on the current scope, which walks the enclosing
-   * scope chain until the operation is found or the global scope is exhausted.
-   *
-   * @param name the name of the operation to resolve
-   * @return the matching {@link OperationSymbol}, or {@code null} if not found
-   */
-  @Override
-  public OperationSymbol resolveOperation(String name) {
-    return currentScope.resolveOperation(name);
-  }
-
-  /**
-   * Returns the current active scope.
-   *
-   * <p>The current scope is updated by calls to {@link #enterScope} and {@link #exitScope}, and
-   * reflects the innermost scope at any point during constraint compilation or evaluation.
-   *
-   * @return the current active {@link Scope}; never {@code null}
-   */
   @Override
   public Scope getCurrentScope() {
     return currentScope;
   }
 
-  /**
-   * Returns the global scope.
-   *
-   * <p>The global scope is the outermost scope in the scope chain and serves as the root for all
-   * type, operation, and variable lookups. It is created once at construction time and remains
-   * constant throughout the lifetime of the symbol table.
-   *
-   * @return the global {@link Scope}; never {@code null}
-   */
   @Override
   public Scope getGlobalScope() {
     return globalScope;
@@ -219,33 +134,21 @@ public class SymbolTableImpl implements SymbolTable {
   @Override
   public Type lookupType(String typeName) {
     // 1. Primitive types
-    switch (typeName) {
-      case "Integer":
-        return Type.INTEGER;
-      case "Double":
-      case "Real":
-        return Type.DOUBLE;
-      case "Float":
-        return Type.FLOAT;
-      case "String":
-        return Type.STRING;
-      case "Boolean":
-        return Type.BOOLEAN;
-      case "OclAny":
-        return Type.ANY;
-      default:
-        break;
+    Type primitiveType = Type.fromPrimitiveTypeName(typeName);
+    if (primitiveType != null) {
+      return primitiveType;
     }
 
     // 2. Qualified metamodel type (Metamodel::Class)
-    if (typeName.contains("::")) {
-      String[] parts = typeName.split("::");
-      if (parts.length == 2) {
-        EClass eClass = wrapper.resolveEClass(parts[0], parts[1]);
-        if (eClass != null) {
-          return Type.metaclassType(eClass);
-        }
-      }
+    Type qualifiedType = lookupQualifiedType(typeName);
+    if (qualifiedType != null) {
+      return qualifiedType;
+    }
+
+    // An ambiguous short name (enumeration vs. class, or two enumerations) resolves to nothing:
+    // binding it to the first candidate would silently change the meaning of the constraint
+    if (ambiguityOf(typeName) != null) {
+      return null;
     }
 
     // 3. Unqualified type registered in the global scope (e.g., via SymbolTableBuilder)
@@ -261,6 +164,90 @@ public class SymbolTableImpl implements SymbolTable {
       return Type.metaclassType(eClass);
     }
 
+    // 5. Unqualified enumeration, named like in its literals (Enum::LITERAL), e.g. oclAsType(Color)
+    if (!typeName.contains("::")) {
+      EEnum eEnum = wrapper.resolveEEnum(typeName);
+      if (eEnum != null) {
+        return Type.enumType(eEnum);
+      }
+    }
+
     return null;
+  }
+
+  /**
+   * Resolves a qualified metamodel type ({@code Metamodel::Class} or {@code Metamodel::Enum}).
+   *
+   * @return the type, or {@code null} if {@code typeName} is not a resolvable qualified name
+   */
+  private Type lookupQualifiedType(String typeName) {
+    String[] parts = typeName.split("::");
+    if (parts.length != 2) {
+      return null;
+    }
+    EClass eClass = wrapper.resolveEClass(parts[0], parts[1]);
+    if (eClass != null) {
+      return Type.metaclassType(eClass);
+    }
+    // Qualified enumeration (Metamodel::Enum), e.g. oclAsType(pal::Color)
+    EEnum eEnum = wrapper.resolveEEnum(parts[0], parts[1]);
+    return eEnum != null ? Type.enumType(eEnum) : null;
+  }
+
+  @Override
+  public String ambiguityOf(String typeName) {
+    if (typeName.contains("::")
+        || Type.fromPrimitiveTypeName(typeName) != null
+        || globalScope.resolveType(typeName) != null) {
+      return null; // qualified, primitive or explicitly registered: never ambiguous
+    }
+    List<EClassifier> candidates = shortNameCandidates(typeName);
+    boolean namesAnEnumeration = candidates.stream().anyMatch(EEnum.class::isInstance);
+    if (candidates.size() < 2 || !namesAnEnumeration) {
+      return null; // equally named classes keep resolving to the first one, as before
+    }
+    // registry order is arbitrary: sort for a stable message and suggestion
+    candidates.sort(Comparator.comparing(SymbolTableImpl::qualifiedName));
+    List<String> described = new ArrayList<>();
+    for (EClassifier candidate : candidates) {
+      described.add(
+          (candidate instanceof EEnum ? "enumeration " : "class ") + qualifiedName(candidate));
+    }
+    return "Ambiguous type name '"
+        + typeName
+        + "': it names "
+        + String.join(" and ", described)
+        + " — qualify it, e.g. '"
+        + qualifiedName(candidates.get(0))
+        + "'";
+  }
+
+  /** Every class and enumeration named {@code shortName} in the loaded metamodels, once each. */
+  private List<EClassifier> shortNameCandidates(String shortName) {
+    Set<EPackage> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+    List<EClassifier> candidates = new ArrayList<>();
+    for (EPackage ePackage : wrapper.metamodelPackages()) {
+      collectCandidates(ePackage, shortName, visited, candidates);
+    }
+    return candidates;
+  }
+
+  private static void collectCandidates(
+      EPackage ePackage, String shortName, Set<EPackage> visited, List<EClassifier> candidates) {
+    if (!visited.add(ePackage)) {
+      return;
+    }
+    EClassifier classifier = ePackage.getEClassifier(shortName);
+    if ((classifier instanceof EClass || classifier instanceof EEnum)
+        && candidates.stream().noneMatch(c -> c == classifier)) {
+      candidates.add(classifier);
+    }
+    for (EPackage subPackage : ePackage.getESubpackages()) {
+      collectCandidates(subPackage, shortName, visited, candidates);
+    }
+  }
+
+  private static String qualifiedName(EClassifier classifier) {
+    return EcoreLookup.rootPackage(classifier).getName() + "::" + classifier.getName();
   }
 }

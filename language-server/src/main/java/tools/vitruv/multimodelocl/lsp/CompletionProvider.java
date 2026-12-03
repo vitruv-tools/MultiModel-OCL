@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -7,6 +7,7 @@
  *
  * SPDX-License-Identifier: EPL-2.0
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.lsp;
 
 import java.util.ArrayList;
@@ -16,7 +17,7 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.antlr.v4.runtime.tree.ParseTree;
-import org.antlr.v4.runtime.tree.ParseTreeProperty;
+import org.antlr.v4.runtime.tree.TerminalNode;
 import org.eclipse.emf.ecore.EClass;
 import org.eclipse.emf.ecore.EClassifier;
 import org.eclipse.emf.ecore.EPackage;
@@ -25,8 +26,13 @@ import org.eclipse.lsp4j.CompletionItem;
 import org.eclipse.lsp4j.CompletionItemKind;
 import org.eclipse.lsp4j.InsertTextFormat;
 import org.eclipse.lsp4j.Position;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
-import tools.vitruv.multimodelocl.typechecker.Type;
+import tools.vitruv.multimodelocl.MultiModelOCLParser;
+import tools.vitruv.multimodelocl.adapter.emf.MetamodelWrapper;
+import tools.vitruv.multimodelocl.operations.OclOperation;
+import tools.vitruv.multimodelocl.operations.OclOperation.Family;
+import tools.vitruv.multimodelocl.operations.OclOperations;
+import tools.vitruv.multimodelocl.typechecker.ClassOperationTyping;
+import tools.vitruv.multimodelocl.types.Type;
 
 /**
  * Builds context-sensitive completion lists for OCL# documents.
@@ -61,7 +67,7 @@ public class CompletionProvider {
 
   // 'context ' with no '::' yet → suggest metamodel package names.
   private static final Pattern CONTEXT_NEEDS_PKG = Pattern.compile("^\\s*context\\s+\\w*$");
-  // 'context Pkg::Class ' without 'inv' yet → only 'inv' makes sense.
+  // 'context Pkg::Class ' without a constraint keyword yet → 'inv'/'pre'/'post' make sense.
   private static final Pattern CONTEXT_NEEDS_INV =
       Pattern.compile("^\\s*context\\s+\\w+::\\w+\\s+\\w*$");
 
@@ -77,7 +83,7 @@ public class CompletionProvider {
   // Matches a bare '@' or '@<partial>' that could be the start of an annotation keyword.
   // Only fires when there is an 'inv … :' somewhere before the cursor on a prior line.
   private static final Pattern AT_ANNOTATION_START = Pattern.compile("@\\w*$");
-  private static final Pattern INV_BEFORE_CURSOR = Pattern.compile("\\binv\\b[^:]*:");
+  private static final Pattern INV_BEFORE_CURSOR = Pattern.compile("\\b(inv|pre|post)\\b[^:]*:");
   // Detect already-present annotations in the constraint block before the cursor.
   private static final Pattern HAS_SEVERITY = Pattern.compile("@severity\\s+\\w+");
   private static final Pattern HAS_MESSAGE = Pattern.compile("@message\\s+\"");
@@ -88,37 +94,9 @@ public class CompletionProvider {
   private static final List<String> PRIMITIVE_TYPES =
       List.of("Integer", "Real", "String", "Boolean", "OclAny", "OclVoid");
 
-  // OCL# collection operations: name → insert snippet (uses LSP snippet syntax).
-  // Iterator-based operations use "x | $0" to place cursor after the body.
-  private static final java.util.Map<String, String> COLLECTION_OPS =
-      java.util.Map.ofEntries(
-          java.util.Map.entry("select", "select(${1:x} | $0)"),
-          java.util.Map.entry("reject", "reject(${1:x} | $0)"),
-          java.util.Map.entry("collect", "collect(${1:x} | $0)"),
-          java.util.Map.entry("forAll", "forAll(${1:x} | $0)"),
-          java.util.Map.entry("exists", "exists(${1:x} | $0)"),
-          java.util.Map.entry("sortedBy", "sortedBy(${1:x} | $0)"),
-          java.util.Map.entry("includes", "includes($0)"),
-          java.util.Map.entry("excludes", "excludes($0)"),
-          java.util.Map.entry("including", "including($0)"),
-          java.util.Map.entry("excluding", "excluding($0)"),
-          java.util.Map.entry("union", "union($0)"),
-          java.util.Map.entry("append", "append($0)"),
-          java.util.Map.entry("prepend", "prepend($0)"),
-          java.util.Map.entry("isEmpty", "isEmpty()"),
-          java.util.Map.entry("notEmpty", "notEmpty()"),
-          java.util.Map.entry("size", "size()"),
-          java.util.Map.entry("flatten", "flatten()"),
-          java.util.Map.entry("sum", "sum()"),
-          java.util.Map.entry("max", "max()"),
-          java.util.Map.entry("min", "min()"),
-          java.util.Map.entry("avg", "avg()"),
-          java.util.Map.entry("first", "first()"),
-          java.util.Map.entry("last", "last()"),
-          java.util.Map.entry("reverse", "reverse()"),
-          java.util.Map.entry("oclIsKindOf", "oclIsKindOf($0)"),
-          java.util.Map.entry("oclIsTypeOf", "oclIsTypeOf($0)"),
-          java.util.Map.entry("oclAsType", "oclAsType($0)"));
+  // Operations offered after "." on a collection receiver, from the shared operation catalog.
+  private static final List<OclOperation> COLLECTION_OPS =
+      OclOperations.ofFamilies(Family.COLLECTION, Family.ITERATOR, Family.TYPE);
 
   private final MetamodelWrapper wrapper;
 
@@ -156,6 +134,7 @@ public class CompletionProvider {
             () -> packageClassNameCompletions(textBefore),
             () -> classFeatureCompletions(textBefore),
             () -> selfFeatureCompletions(textBefore, documentText, cursor),
+            () -> shorthandOpenCompletions(textBefore, cursor, lastAnalysis),
             () -> dotCompletions(textBefore, cursor, lastAnalysis));
 
     for (Supplier<Optional<List<CompletionItem>>> candidate : candidates) {
@@ -171,9 +150,7 @@ public class CompletionProvider {
     return topLevelItems();
   }
 
-  /**
-   * 'context ' (no '::' yet) → suggest all metamodel package names, or empty if no match.
-   */
+  /** 'context ' (no '::' yet) → suggest all metamodel package names, or empty if no match. */
   private Optional<List<CompletionItem>> contextPackageCompletions(String currentLine) {
     if (!CONTEXT_NEEDS_PKG.matcher(currentLine).find()) {
       return Optional.empty();
@@ -188,7 +165,10 @@ public class CompletionProvider {
     return Optional.of(items);
   }
 
-  /** 'context Pkg::Class ' without 'inv' yet → only 'inv', or empty if no match. */
+  /**
+   * 'context Pkg::Class ' without a constraint keyword yet → 'inv'/'pre'/'post', or empty if no
+   * match.
+   */
   private Optional<List<CompletionItem>> contextInvCompletions(String currentLine) {
     if (!CONTEXT_NEEDS_INV.matcher(currentLine).find()) {
       return Optional.empty();
@@ -198,7 +178,20 @@ public class CompletionProvider {
     inv.setDetail("Introduce a named invariant");
     inv.setInsertText("inv $1:\n  $0");
     inv.setInsertTextFormat(InsertTextFormat.Snippet);
-    return Optional.of(List.of(inv));
+
+    CompletionItem pre = new CompletionItem("pre");
+    pre.setKind(CompletionItemKind.Keyword);
+    pre.setDetail("Introduce a named precondition");
+    pre.setInsertText("pre $1:\n  $0");
+    pre.setInsertTextFormat(InsertTextFormat.Snippet);
+
+    CompletionItem post = new CompletionItem("post");
+    post.setKind(CompletionItemKind.Keyword);
+    post.setDetail("Introduce a named postcondition");
+    post.setInsertText("post $1:\n  $0");
+    post.setInsertTextFormat(InsertTextFormat.Snippet);
+
+    return Optional.of(List.of(inv, pre, post));
   }
 
   /**
@@ -206,7 +199,7 @@ public class CompletionProvider {
    * name:} header line itself. Returns empty if the cursor is not on such a line.
    */
   private Optional<List<CompletionItem>> invHeaderGuard(String currentLine) {
-    if (currentLine.matches(".*\\binv\\s+\\w+\\s*:.*")) {
+    if (currentLine.matches(".*\\b(inv|pre|post)\\s+\\w+\\s*:.*")) {
       return Optional.of(List.of());
     }
     return Optional.empty();
@@ -214,8 +207,8 @@ public class CompletionProvider {
 
   /**
    * Blank line in the annotation zone (between {@code inv …:} and the OCL body) → offer
-   * {@code @severity} / {@code @message}. Returns empty if both are already present, so the
-   * caller falls through to body completions.
+   * {@code @severity} / {@code @message}. Returns empty if both are already present, so the caller
+   * falls through to body completions.
    */
   private Optional<List<CompletionItem>> annotationZoneCompletions(
       String currentLine, String textBefore) {
@@ -298,8 +291,40 @@ public class CompletionProvider {
   }
 
   /**
-   * {@code expr.} → look up the type of the receiver from the last analysis. Returns empty if
-   * there is no last analysis to consult (the caller then falls through to top-level items).
+   * {@code x.#} — the shorthand {@code #…#} (#33) opens the meta-level on {@code x}, so its first
+   * step is a mirror operation (offered if {@code x} holds model elements).
+   */
+  private Optional<List<CompletionItem>> shorthandOpenCompletions(
+      String textBefore, Position cursor, DocumentAnalysis lastAnalysis) {
+    if (!textBefore.endsWith("#")) {
+      return Optional.empty();
+    }
+    if (!textBefore.endsWith(".#")) {
+      return Optional.of(List.of()); // the closing '#' (or a stray one): nothing to complete
+    }
+    if (lastAnalysis == null || lastAnalysis.getNodeTypes() == null) {
+      return Optional.of(MirrorCompletions.mirrorOperationItems());
+    }
+    // the receiver ends just before ".#"
+    int receiverEnd = cursor.getCharacter() - 3;
+    if (receiverEnd < 0) {
+      return Optional.of(List.of());
+    }
+    ParseTree node = NodeFinder.findAt(lastAnalysis.getTree(), cursor.getLine(), receiverEnd);
+    for (ParseTree current = node; current != null; current = current.getParent()) {
+      Type type = lastAnalysis.getNodeTypes().get(current);
+      if (type != null) {
+        Type member = type.isCollection() ? type.getElementType() : type;
+        return Optional.of(
+            member.isMetaclassType() ? MirrorCompletions.mirrorOperationItems() : List.of());
+      }
+    }
+    return Optional.of(MirrorCompletions.mirrorOperationItems());
+  }
+
+  /**
+   * {@code expr.} → look up the type of the receiver from the last analysis. Returns empty if there
+   * is no last analysis to consult (the caller then falls through to top-level items).
    */
   private Optional<List<CompletionItem>> dotCompletions(
       String textBefore, Position cursor, DocumentAnalysis lastAnalysis) {
@@ -349,9 +374,9 @@ public class CompletionProvider {
   }
 
   /**
-   * Returns the package name if {@code text} ends with {@code <word>::}, or empty otherwise.
-   * Uses manual scanning instead of a regex to avoid a backtracking-sensitive pattern for this
-   * simple suffix check.
+   * Returns the package name if {@code text} ends with {@code <word>::}, or empty otherwise. Uses
+   * manual scanning instead of a regex to avoid a backtracking-sensitive pattern for this simple
+   * suffix check.
    */
   private static Optional<String> matchTrailingPackageColonColon(String text) {
     if (!text.endsWith("::")) {
@@ -380,9 +405,7 @@ public class CompletionProvider {
       classStart--;
     }
     boolean hasColonColon =
-        classStart >= 2
-            && text.charAt(classStart - 1) == ':'
-            && text.charAt(classStart - 2) == ':';
+        classStart >= 2 && text.charAt(classStart - 1) == ':' && text.charAt(classStart - 2) == ':';
     if (classStart == classEnd || !hasColonColon) {
       return Optional.empty();
     }
@@ -424,6 +447,10 @@ public class CompletionProvider {
 
     // eClass.getEAllStructuralFeatures() includes inherited features.
     for (EStructuralFeature feature : eClass.getEAllStructuralFeatures()) {
+      if (ClassOperationTyping.unionFeatureError(Type.metaclassType(eClass), feature.getName())
+          != null) {
+        continue; // a feature of a context list {A, B} with different types (#34)
+      }
       CompletionItem item = new CompletionItem(feature.getName());
       item.setKind(CompletionItemKind.Field);
 
@@ -466,23 +493,32 @@ public class CompletionProvider {
       item.setInsertTextFormat(InsertTextFormat.Snippet);
       items.add(item);
     }
+    // Linguistic navigation (#31): enter the Ecore meta-level
+    items.add(MirrorCompletions.introspectItem());
+    // the type of the object, as in plain OCL (#34): its class
+    CompletionItem oclType = new CompletionItem("oclType()");
+    oclType.setFilterText("oclType");
+    oclType.setKind(CompletionItemKind.Method);
+    oclType.setDetail("oclType() : ecore::EClass");
+    oclType.setInsertText("oclType()");
+    items.add(oclType);
 
     return items;
   }
 
   private List<CompletionItem> collectionOpItems() {
     List<CompletionItem> items = new ArrayList<>();
-    for (var entry : COLLECTION_OPS.entrySet()) {
+    for (OclOperation op : COLLECTION_OPS) {
+      String snippet = op.snippet();
       // Label shows the readable signature; filterText ensures typing the name still matches.
       String label =
-          entry
-              .getValue()
+          snippet
               .replaceAll("\\$\\{\\d+:([^}]+)\\}", "$1") // ${1:x} → x
               .replaceAll("\\$\\d+", ""); // $0 → (removed)
       CompletionItem item = new CompletionItem(label);
-      item.setFilterText(entry.getKey());
+      item.setFilterText(op.name());
       item.setKind(CompletionItemKind.Method);
-      item.setInsertText(entry.getValue());
+      item.setInsertText(snippet);
       item.setInsertTextFormat(InsertTextFormat.Snippet);
       items.add(item);
     }
@@ -502,6 +538,7 @@ public class CompletionProvider {
    *   <li>Fully-qualified EClass names ({@code JavaMM::Class}, …) — sort prefix {@code "2"}
    * </ol>
    */
+  @SuppressWarnings("java:S3776")
   private List<CompletionItem> typeItems() {
     List<CompletionItem> items = new ArrayList<>();
 
@@ -671,25 +708,45 @@ public class CompletionProvider {
       return List.of();
     }
 
-    ParseTreeProperty<Type> nodeTypes = analysis.getNodeTypes();
     ParseTree node =
         NodeFinder.findAt(analysis.getTree(), beforeDot.getLine(), beforeDot.getCharacter());
-
-    while (node != null) {
-      Type type = nodeTypes.get(node);
-      if (type != null) {
-        if (type.isCollection()) {
-          return collectionOpItems();
-        }
-        // Singleton metaclass type — offer its structural features.
-        if (type.isMetaclassType() && type.getEClass() != null) {
-          return featuresFor(type.getEClass());
-        }
-        break;
-      }
-      node = node.getParent();
+    // after the closing '#' of a shorthand (#33) the whole step counts, not its mirror inside
+    if (node instanceof TerminalNode terminal
+        && node.getParent() instanceof MultiModelOCLParser.MetaNavigationCSContext meta
+        && terminal.getSymbol() == meta.close) {
+      node = meta.getParent();
     }
 
+    // only the type of the nearest annotated node counts
+    Type type = NodeFinder.firstAnnotatedType(node, analysis.getNodeTypes());
+    return type == null ? List.of() : completionsFor(type);
+  }
+
+  /** The completions after a {@code .} that follows an expression of type {@code type}. */
+  private List<CompletionItem> completionsFor(Type type) {
+    // eGet(f) results (#31): cast first, only cast-free operations otherwise
+    if (type.isUnknownValued()) {
+      return MirrorCompletions.unknownValueItems(collectionOpItems());
+    }
+    // Mirrors (#31): meta-level operations, element-wise for collections of mirrors
+    if (MirrorCompletions.isMirrorValued(type)) {
+      List<CompletionItem> items = MirrorCompletions.mirrorOperationItems();
+      if (type.isCollection()) {
+        items.addAll(collectionOpItems());
+      }
+      return items;
+    }
+    if (type.isCollection()) {
+      List<CompletionItem> items = collectionOpItems();
+      if (type.getElementType().isMetaclassType()) {
+        items.add(MirrorCompletions.introspectItem());
+      }
+      return items;
+    }
+    // Singleton metaclass type — offer its structural features.
+    if (type.isMetaclassType() && type.getEClass() != null) {
+      return featuresFor(type.getEClass());
+    }
     return List.of();
   }
 

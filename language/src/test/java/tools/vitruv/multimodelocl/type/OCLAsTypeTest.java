@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,36 +10,41 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.type;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Stream;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.tree.ParseTree;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import tools.vitruv.multimodelocl.DummyTestSpecification;
-import tools.vitruv.multimodelocl.OCLLexer;
-import tools.vitruv.multimodelocl.OCLParser;
+import tools.vitruv.multimodelocl.MultiModelOCLLexer;
+import tools.vitruv.multimodelocl.MultiModelOCLParser;
+import tools.vitruv.multimodelocl.TestModels;
+import tools.vitruv.multimodelocl.api.MultiModelOclEngine;
 import tools.vitruv.multimodelocl.common.ErrorCollector;
-import tools.vitruv.multimodelocl.evaluator.OCLElement;
-import tools.vitruv.multimodelocl.evaluator.Value;
-import tools.vitruv.multimodelocl.pipeline.ConstraintResult;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapperInterface;
-import tools.vitruv.multimodelocl.pipeline.MultiModelOCLInterface;
+import tools.vitruv.multimodelocl.evaluator.value.OCLElement;
+import tools.vitruv.multimodelocl.evaluator.value.Value;
+import tools.vitruv.multimodelocl.model.ModelAccess;
+import tools.vitruv.multimodelocl.result.ConstraintResult;
 import tools.vitruv.multimodelocl.symboltable.ScopeAnnotator;
 import tools.vitruv.multimodelocl.symboltable.SymbolTable;
 import tools.vitruv.multimodelocl.symboltable.SymbolTableBuilder;
 import tools.vitruv.multimodelocl.symboltable.SymbolTableImpl;
-import tools.vitruv.multimodelocl.typechecker.Type;
 import tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor;
+import tools.vitruv.multimodelocl.types.Type;
 
 /**
- * Comprehensive test suite for the {@code oclAsType} cast operation in MultiModelOCLInterface.
+ * Comprehensive test suite for the {@code oclAsType} cast operation in MultiModelOCL.
  *
  * <p>Unlike {@code oclIsKindOf}/{@code oclIsTypeOf}, {@code oclAsType} casts elements to a target
  * type, preserving the collection structure but changing the element type annotation.
@@ -48,7 +53,7 @@ import tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor;
  * @see tools.vitruv.multimodelocl.evaluator.EvaluationVisitor Evaluates oclAsType operations
  * @see tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor Type checks oclAsType expressions
  */
-public class OCLAsTypeTest extends DummyTestSpecification {
+class OCLAsTypeTest extends DummyTestSpecification {
 
   private static final Path SPACEMISSION_ECORE =
       Path.of("src/test/resources/test-metamodels/spaceMission.ecore");
@@ -59,48 +64,42 @@ public class OCLAsTypeTest extends DummyTestSpecification {
   private static final Path SPACECRAFT_ATLAS = Path.of("spacecraft-atlas.spacemission");
   private static final Path SATELLITE_VOYAGER = Path.of("satellite-voyager.satellitesystem");
 
-  @BeforeAll
-  public static void setupPaths() {
-    MetamodelWrapper.TEST_MODELS_PATH = Path.of("src/test/resources/test-models");
-  }
-
   /** Tests casting Integer collection to Integer → same elements preserved. */
   @Test
-  public void testIntegerAsTypeInteger() {
+  void testIntegerAsTypeInteger() {
     Value result = compile("Set{5}.oclAsType(Integer)");
     assertSize(result, 1);
     assertEquals(5, ((OCLElement.IntValue) result.getElements().get(0)).value());
   }
 
-  /** Tests casting multiple Integers to Integer → all elements preserved. */
-  @Test
-  public void testMultipleIntegersAsTypeInteger() {
-    Value result = compile("Set{1, 2, 3}.oclAsType(Integer)");
-    assertSize(result, 3);
+  @ParameterizedTest
+  @MethodSource("threeElementCastExpressions")
+  void testThreeElementCast(String expr) {
+    assertSize(compile(expr), 3);
+  }
+
+  static Stream<String> threeElementCastExpressions() {
+    return Stream.of(
+        "Set{1, 2, 3}.oclAsType(Integer)",
+        "Set{\"a\", \"b\", \"c\"}.oclAsType(String)",
+        "Sequence{1, 2, 3}.collect(p | p.oclAsType(Integer))");
   }
 
   // ==================== String Cast ====================
 
   /** Tests casting String collection to String → same elements preserved. */
   @Test
-  public void testStringAsTypeString() {
+  void testStringAsTypeString() {
     Value result = compile("Set{\"hello\"}.oclAsType(String)");
     assertSize(result, 1);
     assertEquals("hello", ((OCLElement.StringValue) result.getElements().get(0)).value());
-  }
-
-  /** Tests casting multiple Strings to String → all elements preserved. */
-  @Test
-  public void testMultipleStringsAsTypeString() {
-    Value result = compile("Set{\"a\", \"b\", \"c\"}.oclAsType(String)");
-    assertSize(result, 3);
   }
 
   // ==================== Boolean Cast ====================
 
   /** Tests casting Boolean collection to Boolean → same elements preserved. */
   @Test
-  public void testBooleanAsTypeBoolean() {
+  void testBooleanAsTypeBoolean() {
     Value result = compile("Set{true}.oclAsType(Boolean)");
     assertSize(result, 1);
     assertTrue(((OCLElement.BoolValue) result.getElements().get(0)).value());
@@ -110,7 +109,7 @@ public class OCLAsTypeTest extends DummyTestSpecification {
 
   /** Tests casting empty collection → empty result. */
   @Test
-  public void testEmptyCollectionAsType() {
+  void testEmptyCollectionAsType() {
     assertSize(compile("Set{}.oclAsType(Integer)"), 0);
   }
 
@@ -118,7 +117,7 @@ public class OCLAsTypeTest extends DummyTestSpecification {
 
   /** Tests Sequence order preserved after cast. */
   @Test
-  public void testSequencePreservesOrder() {
+  void testSequencePreservesOrder() {
     Value result = compile("Sequence{1, 2, 3}.oclAsType(Integer)");
     assertSize(result, 3);
     List<OCLElement> elements = result.getElements();
@@ -131,9 +130,9 @@ public class OCLAsTypeTest extends DummyTestSpecification {
 
   /** Tests type checker infers Collection(Integer) as result type. */
   @Test
-  public void testTypeCheckReturnsInteger() {
+  void testTypeCheckReturnsInteger() {
     ParseTree tree = parse("Set{5}.oclAsType(Integer)");
-    MetamodelWrapperInterface dummySpec = buildDummySpec();
+    ModelAccess dummySpec = buildDummySpec();
     SymbolTable symbolTable = new SymbolTableImpl(dummySpec);
     ScopeAnnotator scopeAnnotator = new ScopeAnnotator();
     ErrorCollector errors = new ErrorCollector();
@@ -152,9 +151,9 @@ public class OCLAsTypeTest extends DummyTestSpecification {
 
   /** Tests type checker preserves Sequence collection kind. */
   @Test
-  public void testTypeCheckPreservesCollectionKind() {
+  void testTypeCheckPreservesCollectionKind() {
     ParseTree tree = parse("Sequence{1, 2}.oclAsType(Integer)");
-    MetamodelWrapperInterface dummySpec = buildDummySpec();
+    ModelAccess dummySpec = buildDummySpec();
     SymbolTable symbolTable = new SymbolTableImpl(dummySpec);
     ScopeAnnotator scopeAnnotator = new ScopeAnnotator();
     ErrorCollector errors = new ErrorCollector();
@@ -179,7 +178,7 @@ public class OCLAsTypeTest extends DummyTestSpecification {
    * type, then cast for property access.
    */
   @Test
-  public void testSelectKindOfThenAsType() {
+  void testSelectKindOfThenAsType() {
     Value result =
         compile("Sequence{1, \"hello\", 2}.select(p | p.oclIsKindOf(Integer)).oclAsType(Integer)");
     assertSize(result, 2);
@@ -188,29 +187,24 @@ public class OCLAsTypeTest extends DummyTestSpecification {
     assertEquals(2, ((OCLElement.IntValue) elements.get(1)).value());
   }
 
-  /** Tests oclAsType used inside collect iterator. */
-  @Test
-  public void testOclAsTypeInsideCollect() {
-    Value result = compile("Sequence{1, 2, 3}.collect(p | p.oclAsType(Integer))");
-    assertSize(result, 3);
-  }
-
   // ==================== Metamodel Type Checking ====================
 
   /** Tests casting Spacecraft collection to Spacecraft → same instances preserved. */
   @Test
-  public void testSpacecraftAsTypeSpacecraft() throws Exception {
+  void testSpacecraftAsTypeSpacecraft() {
     String constraint =
-        """
+"""
 context spaceMission::Spacecraft inv asTypeSpacecraft:
-  spaceMission::Spacecraft.allInstances().oclAsType(spaceMission::Spacecraft).size() == spaceMission::Spacecraft.allInstances().size()
+  spaceMission::Spacecraft.allInstances().oclAsType(spaceMission::Spacecraft).size()
+    == spaceMission::Spacecraft.allInstances().size()
 """;
 
     ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE},
-            new Path[] {SPACECRAFT_VOYAGER, SATELLITE_VOYAGER});
+        MultiModelOclEngine.forFiles(
+                new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE},
+                new Path[] {SPACECRAFT_VOYAGER, SATELLITE_VOYAGER})
+            .withModelDirectory(TestModels.DIRECTORY)
+            .evaluate(constraint);
 
     result
         .getCompilerErrors()
@@ -221,9 +215,9 @@ context spaceMission::Spacecraft inv asTypeSpacecraft:
 
   /** Tests oclAsType used after select in metamodel context. */
   @Test
-  public void testSelectThenAsTypeInMetamodel() throws Exception {
+  void testSelectThenAsTypeInMetamodel() {
     String constraint =
-        """
+"""
 context spaceMission::Spacecraft inv selectThenAsType:
   spaceMission::Spacecraft.allInstances()
     .select(sc | sc.oclIsKindOf(spaceMission::Spacecraft))
@@ -232,10 +226,11 @@ context spaceMission::Spacecraft inv selectThenAsType:
 """;
 
     ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE},
-            new Path[] {SPACECRAFT_VOYAGER, SPACECRAFT_ATLAS, SATELLITE_VOYAGER});
+        MultiModelOclEngine.forFiles(
+                new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE},
+                new Path[] {SPACECRAFT_VOYAGER, SPACECRAFT_ATLAS, SATELLITE_VOYAGER})
+            .withModelDirectory(TestModels.DIRECTORY)
+            .evaluate(constraint);
 
     result
         .getCompilerErrors()
@@ -249,7 +244,8 @@ context spaceMission::Spacecraft inv selectThenAsType:
   /** Overrides parse entry point to use {@code infixedExpCS()} for oclAsType expressions. */
   @Override
   protected ParseTree parse(String input) {
-    CommonTokenStream tokens = new CommonTokenStream(new OCLLexer(CharStreams.fromString(input)));
-    return new OCLParser(tokens).infixedExpCS();
+    CommonTokenStream tokens =
+        new CommonTokenStream(new MultiModelOCLLexer(CharStreams.fromString(input)));
+    return new MultiModelOCLParser(tokens).infixedExpCS();
   }
 }

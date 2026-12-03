@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,19 +10,18 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.symboltable;
 
 import java.util.ArrayList;
 import java.util.List;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.tree.TerminalNode;
-import tools.vitruv.multimodelocl.OCLParser;
-import tools.vitruv.multimodelocl.common.AbstractPhaseVisitor;
+import tools.vitruv.multimodelocl.MultiModelOCLParser;
 import tools.vitruv.multimodelocl.common.ErrorCollector;
 import tools.vitruv.multimodelocl.common.ErrorSeverity;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapperInterface;
-import tools.vitruv.multimodelocl.typechecker.Type;
-import tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor;
+import tools.vitruv.multimodelocl.model.ModelAccess;
+import tools.vitruv.multimodelocl.types.Type;
 
 /**
  * Phase 1 visitor that constructs the symbol table by collecting variable declarations and building
@@ -72,8 +71,8 @@ import tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor;
  *
  * <h2>Variable Shadowing Rules</h2>
  *
- * Inner scopes can shadow variables from outer scopes, but redeclaration within the same scope is
- * an error:
+ * <p>Inner scopes can shadow variables from outer scopes, but redeclaration within the same scope
+ * is an error:
  *
  * <pre>{@code
  * let x = 5 in              // Defines x in let scope
@@ -123,13 +122,13 @@ import tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor;
  *
  * <h2>Parse Tree Annotation</h2>
  *
- * This pass annotates grammar nodes with their associated scopes using {@link ScopeAnnotator}. Pass
- * 2 retrieves these annotations to determine which scope to use for variable lookups.
+ * <p>This pass annotates grammar nodes with their associated scopes using {@link ScopeAnnotator}.
+ * Pass 2 retrieves these annotations to determine which scope to use for variable lookups.
  *
  * <h2>Error Handling</h2>
  *
- * Errors are collected but do not halt traversal. This allows detecting multiple errors in a single
- * pass. Common errors:
+ * <p>Errors are collected but do not halt traversal. This allows detecting multiple errors in a
+ * single pass. Common errors:
  *
  * <ul>
  *   <li>Duplicate variable in same scope
@@ -140,33 +139,36 @@ import tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor;
  *
  * @author Max
  * @see SymbolTable The symbol table being populated
- * @see TypeCheckVisitor Pass 2 type checking visitor
+ * @see "TypeCheckVisitor: Pass 2 type checking visitor"
  * @see ScopeAnnotator Parse tree scope annotation utility
  * @see AbstractPhaseVisitor Base class with common error handling
  */
 public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
 
-  /** The symbol table being populated during this pass. */
-  private final SymbolTable symbolTable;
+  private static final String PHASE_TAG = "symbol-table-builder";
 
   /** Utility for annotating parse tree nodes with scope references for Pass 2 lookup. */
   private final ScopeAnnotator scopeAnnotator;
 
   /**
+   * Resolves declared types of let variables and operation parameters; unresolvable ones become
+   * {@code OclAny}. Pass 2 reports those it visits again (let declarations), not those of operation
+   * parameters.
+   */
+  private final TypeExpressionResolver typeExpressions =
+      new TypeExpressionResolver(symbolTable, TypeExpressionResolver.LENIENT);
+
+  /**
    * Constructs a SymbolTableBuilder for Phase 1 symbol table construction.
    *
-   * @param symbolTable The symbol table to populate with variable definitions
+   * @param st The symbol table to populate with variable definitions
    * @param wrapper The metamodel wrapper for resolving metamodel types
    * @param errors The error collector for reporting symbol-related errors
    * @param scopeAnnotator The scope annotator for attaching scope info to parse tree nodes
    */
   public SymbolTableBuilder(
-      SymbolTable symbolTable,
-      MetamodelWrapperInterface wrapper,
-      ErrorCollector errors,
-      ScopeAnnotator scopeAnnotator) {
-    super(symbolTable, wrapper, errors);
-    this.symbolTable = symbolTable;
+      SymbolTable st, ModelAccess wrapper, ErrorCollector errors, ScopeAnnotator scopeAnnotator) {
+    super(st, wrapper, errors);
     this.scopeAnnotator = scopeAnnotator;
   }
 
@@ -186,26 +188,15 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
         ctx.getStart().getCharPositionInLine(),
         "Undefined symbol in Pass 1: " + name,
         ErrorSeverity.ERROR,
-        "symbol-table-builder");
+        PHASE_TAG);
+  }
+
+  @Override
+  protected String phaseTag() {
+    return PHASE_TAG;
   }
 
   // ==================== Context Declaration ====================
-
-  /**
-   * Visits the top-level context declaration node.
-   *
-   * <p>Delegates to each classifier context (usually just one per file).
-   *
-   * @param ctx The context declaration parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitContextDeclCS(OCLParser.ContextDeclCSContext ctx) {
-    for (OCLParser.ClassifierContextCSContext classifierCtx : ctx.classifierContextCS()) {
-      visit(classifierCtx);
-    }
-    return null;
-  }
 
   /**
    * Creates a context scope and defines the 'self' variable.
@@ -229,10 +220,20 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitClassifierContextCS(OCLParser.ClassifierContextCSContext ctx) {
+  public Void visitClassifierContextCS(MultiModelOCLParser.ClassifierContextCSContext ctx) {
     // Resolve context type (qualified or unqualified name)
     Type contextType;
-    if (ctx.metamodel != null && ctx.className != null) {
+    if (ctx.contextTypeListCS() != null) {
+      // Context list {A, B} (#34): self is of the union type of the listed classes
+      ContextTypes.Resolution resolution = ContextTypes.resolve(ctx, symbolTable);
+      for (ContextTypes.Problem problem : resolution.problems()) {
+        errors.add(problem.token(), problem.message(), ErrorSeverity.ERROR, PHASE_TAG);
+      }
+      if (resolution.type() == null) {
+        return null;
+      }
+      contextType = resolution.type();
+    } else if (ctx.metamodel != null && ctx.className != null) {
       // Qualified: metamodel::ClassName
       String qualifiedName = ctx.metamodel.getText() + "::" + ctx.className.getText();
       contextType = symbolTable.lookupType(qualifiedName);
@@ -245,46 +246,46 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
           ctx.getStart().getCharPositionInLine(),
           "Invalid context declaration",
           ErrorSeverity.ERROR,
-          "symbol-table-builder");
+          PHASE_TAG);
       return null;
     }
 
     if (contextType == null) {
       if (ctx.metamodel != null && ctx.className != null) {
-        // Qualified name: decide whether the package or the class is the culprit.
         String mmName = ctx.metamodel.getText();
         String clsName = ctx.className.getText();
         if (!specification.getAvailableMetamodels().contains(mmName)) {
-          // Underline exactly the misspelled metamodel token.
           errors.add(
-              ctx.metamodel,
-              "Unknown metamodel '" + mmName + "'",
-              ErrorSeverity.ERROR,
-              "symbol-table-builder");
+              ctx.metamodel, "Unknown metamodel '" + mmName + "'", ErrorSeverity.ERROR, PHASE_TAG);
         } else {
-          // Metamodel exists — the class name is wrong. Underline that token.
           errors.add(
               ctx.className,
               "Unknown class '" + clsName + "' in metamodel '" + mmName + "'",
               ErrorSeverity.ERROR,
-              "symbol-table-builder");
+              PHASE_TAG);
         }
       } else if (ctx.contextName != null) {
-        // Unqualified name: underline the identifier token directly.
+        String ambiguity = symbolTable.ambiguityOf(ctx.contextName.getText());
         errors.add(
             ctx.contextName,
-            "Unknown context type '" + ctx.contextName.getText() + "'",
+            ambiguity != null
+                ? ambiguity
+                : "Unknown context type '" + ctx.contextName.getText() + "'",
             ErrorSeverity.ERROR,
-            "symbol-table-builder");
-      } else {
-        // Fallback — malformed rule, context keyword is the best we can do.
-        errors.add(
-            ctx.getStart().getLine(),
-            ctx.getStart().getCharPositionInLine(),
-            "Unknown context type",
-            ErrorSeverity.ERROR,
-            "symbol-table-builder");
+            PHASE_TAG);
       }
+      return null;
+    }
+
+    if (contextType.isEnumType()) {
+      errors.add(
+          ctx.getStart().getLine(),
+          ctx.getStart().getCharPositionInLine(),
+          "Enumeration '"
+              + contextType.getTypeName()
+              + "' cannot be a context type: a context must be a class",
+          ErrorSeverity.ERROR,
+          PHASE_TAG);
       return null;
     }
 
@@ -293,13 +294,36 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
     symbolTable.enterScope(contextScope);
     symbolTable.defineVariable(new VariableSymbol("self", contextType, contextScope, false));
 
+    // Operation-context params (context Type::operation(name: Type, ...)) and the return value
+    // 'result' are type-checked as ordinary variables in pre/post bodies. MultiModelOCL does not
+    // invoke operations, so at evaluation time they are bound to an empty value — see
+    // EvaluationVisitor.
+    if (ctx.operationParamListCS() != null) {
+      for (MultiModelOCLParser.OperationParamCSContext param :
+          ctx.operationParamListCS().operationParamCS()) {
+        Type paramType = typeExpressions.resolve(param.paramType);
+        symbolTable.defineVariable(
+            new VariableSymbol(param.paramName.getText(), paramType, contextScope, false));
+      }
+    }
+    if (ctx.returnType != null) {
+      Type returnType = typeExpressions.resolve(ctx.returnType);
+      symbolTable.defineVariable(new VariableSymbol("result", returnType, contextScope, false));
+    }
+
     // Annotate parse tree node with scope for Pass 2 variable lookup
     scopeAnnotator.annotate(ctx, contextScope);
 
     try {
-      // Visit all invariants to collect nested let/iterator variables
-      for (OCLParser.InvCSContext inv : ctx.invCS()) {
+      // Visit all invariants/preconditions/postconditions to collect nested let/iterator variables
+      for (MultiModelOCLParser.InvCSContext inv : ctx.invCS()) {
         visit(inv);
+      }
+      for (MultiModelOCLParser.PreCSContext pre : ctx.preCS()) {
+        visit(pre);
+      }
+      for (MultiModelOCLParser.PostCSContext post : ctx.postCS()) {
+        visit(post);
       }
       return null;
     } finally {
@@ -316,38 +340,39 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitInvCS(OCLParser.InvCSContext ctx) {
-    for (OCLParser.SpecificationCSContext spec : ctx.specificationCS()) {
+  public Void visitInvCS(MultiModelOCLParser.InvCSContext ctx) {
+    for (MultiModelOCLParser.SpecificationCSContext spec : ctx.specificationCS()) {
       visit(spec);
     }
     return null;
   }
 
   /**
-   * Visits a specification node containing the constraint expression.
+   * Visits a precondition declaration node. Mirrors {@link #visitInvCS}.
    *
-   * @param ctx The specification parse tree node
+   * @param ctx The precondition parse tree node
    * @return null (void visitor)
    */
   @Override
-  public Void visitSpecificationCS(OCLParser.SpecificationCSContext ctx) {
-    for (OCLParser.ExpCSContext exp : ctx.expCS()) {
-      visit(exp);
+  public Void visitPreCS(MultiModelOCLParser.PreCSContext ctx) {
+    for (MultiModelOCLParser.SpecificationCSContext spec : ctx.specificationCS()) {
+      visit(spec);
     }
     return null;
   }
 
   /**
-   * Visits an expression node.
+   * Visits a postcondition declaration node. Mirrors {@link #visitInvCS}.
    *
-   * <p>Delegates to the infixed expression (handles operator precedence).
-   *
-   * @param ctx The expression parse tree node
+   * @param ctx The postcondition parse tree node
    * @return null (void visitor)
    */
   @Override
-  public Void visitExpCS(OCLParser.ExpCSContext ctx) {
-    return visit(ctx.infixedExpCS());
+  public Void visitPostCS(MultiModelOCLParser.PostCSContext ctx) {
+    for (MultiModelOCLParser.SpecificationCSContext spec : ctx.specificationCS()) {
+      visit(spec);
+    }
+    return null;
   }
 
   // ==================== Let Expressions ====================
@@ -376,7 +401,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitLetExpCS(OCLParser.LetExpCSContext ctx) {
+  public Void visitLetExpCS(MultiModelOCLParser.LetExpCSContext ctx) {
     // Create let scope as child of current scope
     LocalScope letScope = new LocalScope(symbolTable.getCurrentScope());
     symbolTable.enterScope(letScope);
@@ -389,7 +414,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
       visit(ctx.variableDeclarations());
 
       // Visit body expressions to collect nested lets/iterators
-      for (OCLParser.ExpCSContext exp : ctx.expCS()) {
+      for (MultiModelOCLParser.ExpCSContext exp : ctx.expCS()) {
         visit(exp);
       }
 
@@ -397,35 +422,6 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
     } finally {
       symbolTable.exitScope();
     }
-  }
-
-  /**
-   * Visits a list of variable declarations in a let expression.
-   *
-   * @param ctx The variable declarations parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitVariableDeclarations(OCLParser.VariableDeclarationsContext ctx) {
-    for (OCLParser.VariableDeclarationContext varDecl : ctx.variableDeclaration()) {
-      visit(varDecl);
-    }
-    return null;
-  }
-
-  /**
-   * Type-checks the {@code length()} operation.
-   *
-   * <p>No additional type-checking is required beyond what the receiver resolution already
-   * enforces; the result type is unconditionally registered as {@code INTEGER} singleton by the
-   * surrounding infrastructure.
-   *
-   * @param ctx the parse tree node for the {@code length()} operation
-   * @return {@code null} (visitor return convention)
-   */
-  @Override
-  public Void visitLengthOp(OCLParser.LengthOpContext ctx) {
-    return null;
   }
 
   /**
@@ -454,7 +450,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitVariableDeclaration(OCLParser.VariableDeclarationContext ctx) {
+  public Void visitVariableDeclaration(MultiModelOCLParser.VariableDeclarationContext ctx) {
     String varName = ctx.varName.getText();
 
     // Check for duplicate ONLY in current scope (allow shadowing of parent scopes)
@@ -465,14 +461,14 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
           ctx.getStart().getCharPositionInLine(),
           "Variable '" + varName + "' already defined in this scope",
           ErrorSeverity.ERROR,
-          "symbol-table-builder");
+          PHASE_TAG);
       return null;
     }
 
     // Resolve declared type (or use Type.ANY if no type annotation)
     Type declaredType = Type.ANY;
     if (ctx.varType != null) {
-      declaredType = resolveTypeExpression(ctx.varType);
+      declaredType = typeExpressions.resolve(ctx.varType);
     }
 
     // Define variable in current scope
@@ -482,158 +478,6 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
     visit(ctx.varInit);
 
     return null;
-  }
-
-  /**
-   * Resolves a type expression from the grammar to a Type object.
-   *
-   * <p>Handles both named types and type literals:
-   *
-   * <ul>
-   *   <li>Type names: {@code Integer}, {@code model::Employee}
-   *   <li>Type literals: {@code Set{Integer}}, {@code Sequence[String]}
-   * </ul>
-   *
-   * <p>Returns Type.ANY if resolution fails to allow compilation to continue.
-   *
-   * @param ctx The type expression parse tree node
-   * @return The resolved Type, or Type.ANY if unresolvable
-   */
-  private Type resolveTypeExpression(OCLParser.TypeExpCSContext ctx) {
-    if (ctx.typeNameExpCS() != null) {
-      return resolveTypeName(ctx.typeNameExpCS());
-    }
-    if (ctx.typeLiteralCS() != null) {
-      return resolveTypeLiteral(ctx.typeLiteralCS());
-    }
-    return Type.ANY;
-  }
-
-  /**
-   * Resolves a type name (qualified or unqualified).
-   *
-   * <p>Examples:
-   *
-   * <ul>
-   *   <li>{@code Integer} → Type.INTEGER
-   *   <li>{@code String} → Type.STRING
-   *   <li>{@code model::Employee} → looked up in TypeRegistry
-   * </ul>
-   *
-   * @param ctx The type name parse tree node
-   * @return The resolved Type, or Type.ANY if unresolvable
-   */
-  private Type resolveTypeName(OCLParser.TypeNameExpCSContext ctx) {
-    String typeName;
-
-    if (ctx.metamodel != null && ctx.className != null) {
-      // Qualified: metamodel::ClassName
-      typeName = ctx.metamodel.getText() + "::" + ctx.className.getText();
-    } else if (ctx.unqualified != null) {
-      // Unqualified: ClassName
-      typeName = ctx.unqualified.getText();
-    } else {
-      return Type.ANY;
-    }
-
-    // Check primitive types first
-    Type primitiveType =
-        switch (typeName) {
-          case "Integer" -> Type.INTEGER;
-          case "String" -> Type.STRING;
-          case "Boolean" -> Type.BOOLEAN;
-          case "Real", "Double" -> Type.DOUBLE;
-          case "OclAny" -> Type.ANY;
-          default -> null;
-        };
-
-    if (primitiveType != null) {
-      return primitiveType;
-    }
-
-    // Lookup metamodel type in TypeRegistry
-    Type resolvedType = symbolTable.lookupType(typeName);
-    return (resolvedType != null) ? resolvedType : Type.ANY;
-  }
-
-  /**
-   * Resolves a type literal (primitive or collection type).
-   *
-   * @param ctx The type literal parse tree node
-   * @return The resolved Type, or Type.ANY if unresolvable
-   */
-  private Type resolveTypeLiteral(OCLParser.TypeLiteralCSContext ctx) {
-    if (ctx.primitiveTypeCS() != null) {
-      return resolvePrimitiveType(ctx.primitiveTypeCS());
-    }
-    if (ctx.collectionTypeCS() != null) {
-      return resolveCollectionType(ctx.collectionTypeCS());
-    }
-    return Type.ANY;
-  }
-
-  /**
-   * Resolves a primitive type literal.
-   *
-   * <p>Maps OCL primitive type names to OCL Type constants:
-   *
-   * <ul>
-   *   <li>Boolean → Type.BOOLEAN
-   *   <li>Integer, UnlimitedNatural → Type.INTEGER
-   *   <li>Real → Type.DOUBLE
-   *   <li>String, ID → Type.STRING
-   *   <li>OclAny → Type.ANY
-   * </ul>
-   *
-   * @param ctx The primitive type parse tree node
-   * @return The primitive Type constant
-   */
-  private Type resolvePrimitiveType(OCLParser.PrimitiveTypeCSContext ctx) {
-    String typeName = ctx.getText();
-    return switch (typeName) {
-      case "Boolean" -> Type.BOOLEAN;
-      case "Integer" -> Type.INTEGER;
-      case "Real" -> Type.DOUBLE;
-      case "String" -> Type.STRING;
-      case "ID" -> Type.STRING;
-      case "UnlimitedNatural" -> Type.INTEGER;
-      case "OclAny" -> Type.ANY;
-      default -> Type.ANY;
-    };
-  }
-
-  /**
-   * Resolves a collection type literal.
-   *
-   * <p>Examples:
-   *
-   * <ul>
-   *   <li>{@code Set{Integer}} → Type.set(Type.INTEGER)
-   *   <li>{@code Sequence[String]} → Type.sequence(Type.STRING)
-   *   <li>{@code Bag{{Real}}} → Type.bag(Type.DOUBLE)
-   * </ul>
-   *
-   * <p>Element type is resolved recursively, defaulting to Type.ANY if unresolvable.
-   *
-   * @param ctx The collection type parse tree node
-   * @return The collection Type
-   */
-  private Type resolveCollectionType(OCLParser.CollectionTypeCSContext ctx) {
-    String kind = ctx.collectionKind.getText();
-    Type elementType = Type.ANY;
-
-    if (ctx.typeExpCS() != null) {
-      elementType = resolveTypeExpression(ctx.typeExpCS());
-    }
-
-    return switch (kind) {
-      case "Set" -> Type.set(elementType);
-      case "Sequence" -> Type.sequence(elementType);
-      case "Bag" -> Type.bag(elementType);
-      case "OrderedSet" -> Type.orderedSet(elementType);
-      case "Collection" -> Type.set(elementType); // Generic collection defaults to Set
-      default -> Type.set(Type.ANY);
-    };
   }
 
   // ==================== Iterator Operations ====================
@@ -647,7 +491,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitSelectOp(OCLParser.SelectOpContext ctx) {
+  public Void visitSelectOp(MultiModelOCLParser.SelectOpContext ctx) {
     return visitIteratorOp(ctx, ctx.iteratorVars, ctx.body);
   }
 
@@ -658,7 +502,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitRejectOp(OCLParser.RejectOpContext ctx) {
+  public Void visitRejectOp(MultiModelOCLParser.RejectOpContext ctx) {
     return visitIteratorOp(ctx, ctx.iteratorVars, ctx.body);
   }
 
@@ -669,7 +513,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitCollectOp(OCLParser.CollectOpContext ctx) {
+  public Void visitCollectOp(MultiModelOCLParser.CollectOpContext ctx) {
     return visitIteratorOp(ctx, ctx.iteratorVars, ctx.body);
   }
 
@@ -680,7 +524,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitForAllOp(OCLParser.ForAllOpContext ctx) {
+  public Void visitForAllOp(MultiModelOCLParser.ForAllOpContext ctx) {
     return visitIteratorOp(ctx, ctx.iteratorVars, ctx.body);
   }
 
@@ -691,7 +535,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitExistsOp(OCLParser.ExistsOpContext ctx) {
+  public Void visitExistsOp(MultiModelOCLParser.ExistsOpContext ctx) {
     return visitIteratorOp(ctx, ctx.iteratorVars, ctx.body);
   }
 
@@ -707,7 +551,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return {@code null} (visitor return convention)
    */
   @Override
-  public Void visitOneOp(OCLParser.OneOpContext ctx) {
+  public Void visitOneOp(MultiModelOCLParser.OneOpContext ctx) {
     return visitIteratorOp(ctx, ctx.iteratorVars, ctx.body);
   }
 
@@ -723,7 +567,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return {@code null} (visitor return convention)
    */
   @Override
-  public Void visitAnyOp(OCLParser.AnyOpContext ctx) {
+  public Void visitAnyOp(MultiModelOCLParser.AnyOpContext ctx) {
     return visitIteratorOp(ctx, ctx.iteratorVars, ctx.body);
   }
 
@@ -739,7 +583,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return {@code null} (visitor return convention)
    */
   @Override
-  public Void visitIsUniqueOp(OCLParser.IsUniqueOpContext ctx) {
+  public Void visitIsUniqueOp(MultiModelOCLParser.IsUniqueOpContext ctx) {
     return visitIteratorOp(ctx, ctx.iteratorVars, ctx.body);
   }
 
@@ -755,7 +599,18 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return {@code null} (visitor return convention)
    */
   @Override
-  public Void visitSortedByOp(OCLParser.SortedByOpContext ctx) {
+  public Void visitSortedByOp(MultiModelOCLParser.SortedByOpContext ctx) {
+    return visitIteratorOp(ctx, ctx.iteratorVars, ctx.body);
+  }
+
+  /**
+   * Opens the iterator scope of {@code closure()}, like the other iterators.
+   *
+   * @param ctx the closure operation node
+   * @return {@code null} (visitor return convention)
+   */
+  @Override
+  public Void visitClosureOp(MultiModelOCLParser.ClosureOpContext ctx) {
     return visitIteratorOp(ctx, ctx.iteratorVars, ctx.body);
   }
 
@@ -771,7 +626,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return {@code null} (visitor return convention)
    */
   @Override
-  public Void visitCollectNestedOp(OCLParser.CollectNestedOpContext ctx) {
+  public Void visitCollectNestedOp(MultiModelOCLParser.CollectNestedOpContext ctx) {
     return visitIteratorOp(ctx, ctx.iteratorVars, ctx.body);
   }
 
@@ -784,13 +639,13 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * {@code finally} block to ensure cleanup on error.
    *
    * @param ctx the parse tree node for the {@code iterate()} operation, including the {@link
-   *     OCLParser.IterateVarSpecContext} with iterator variable, accumulator variable, initializer
-   *     expression, and body
+   *     MultiModelOCLParser.IterateVarSpecContext} with iterator variable, accumulator variable,
+   *     initializer expression, and body
    * @return {@code null} (visitor return convention)
    */
   @Override
-  public Void visitIterateOp(OCLParser.IterateOpContext ctx) {
-    OCLParser.IterateVarSpecContext varSpec = ctx.iterateVarSpec();
+  public Void visitIterateOp(MultiModelOCLParser.IterateOpContext ctx) {
+    MultiModelOCLParser.IterateVarSpecContext varSpec = ctx.iterateVarSpec();
 
     LocalScope iterScope = new LocalScope(symbolTable.getCurrentScope());
     symbolTable.enterScope(iterScope);
@@ -831,8 +686,8 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    */
   private Void visitIteratorOp(
       ParserRuleContext ctx,
-      OCLParser.IteratorVarListContext iteratorVars,
-      OCLParser.ExpCSContext body) {
+      MultiModelOCLParser.IteratorVarListContext iteratorVars,
+      MultiModelOCLParser.ExpCSContext body) {
 
     // Extract iterator variable names
     List<String> iterVars = new ArrayList<>();
@@ -848,7 +703,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
           ctx.getStart().getCharPositionInLine(),
           "Iterator requires at least one variable",
           ErrorSeverity.ERROR,
-          "symbol-table-builder");
+          PHASE_TAG);
       return null;
     }
 
@@ -875,26 +730,11 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
     }
   }
 
-  // ==================== Traversal Methods ====================
-  // These methods traverse the parse tree to find let expressions and iterator operations
-  // without affecting the symbol table. They ensure we visit all nested scopes.
-
-  /**
-   * Visits a primary expression with navigation chains.
-   *
-   * <p>Example: {@code self.friends.select(f | f.age > 18)}
-   *
-   * @param ctx The primary with navigation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitPrimaryWithNav(OCLParser.PrimaryWithNavContext ctx) {
-    visit(ctx.base);
-    for (OCLParser.NavigationChainCSContext nav : ctx.navigationChainCS()) {
-      visit(nav);
-    }
-    return null;
-  }
+  // ==================== Traversal ====================
+  // Every node without an override here is traversed by ANTLR's default visitChildren(), which
+  // visits all child rules in tree order. That reaches every nested let expression and iterator
+  // (the only constructs that open scopes), so pure pass-through overrides are unnecessary. The
+  // overrides below exist because they deliberately visit only part of their subtree.
 
   /**
    * Visits a navigation chain (property access or operation call).
@@ -903,437 +743,15 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitNavigationChainCS(OCLParser.NavigationChainCSContext ctx) {
+  public Void visitNavigationChainCS(MultiModelOCLParser.NavigationChainCSContext ctx) {
+    if (ctx.metaNavigationCS() != null) {
+      return visitChildren(ctx); // '#…#' shorthand: its steps may hold iterators and lets
+    }
+    if (ctx.navigationTargetCS() == null) {
+      return null; // '@pre' postfix — no nested navigation target, nothing to traverse
+    }
     return visit(ctx.navigationTargetCS());
   }
-
-  /**
-   * Visits an operation call in a navigation chain.
-   *
-   * @param ctx The operation navigation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitOperationNav(OCLParser.OperationNavContext ctx) {
-    return visit(ctx.operationCall());
-  }
-
-  /**
-   * Visits an if-then-else expression.
-   *
-   * <p>Example: {@code if x > 0 then x else -x endif}
-   *
-   * @param ctx The if expression parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitIfExpCS(OCLParser.IfExpCSContext ctx) {
-    for (OCLParser.ExpCSContext exp : ctx.expCS()) {
-      visit(exp);
-    }
-    return null;
-  }
-
-  /**
-   * Visits a nested expression (parenthesized).
-   *
-   * <p>Example: {@code (x + y) * z}
-   *
-   * @param ctx The nested expression parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitNestedExpCS(OCLParser.NestedExpCSContext ctx) {
-    for (OCLParser.ExpCSContext exp : ctx.expCS()) {
-      visit(exp);
-    }
-    return null;
-  }
-
-  /**
-   * Visits a prefixed qualified expression.
-   *
-   * <p>Example: {@code package::Class::operation()}
-   *
-   * @param ctx The prefixed qualified expression parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitPrefixedQualified(OCLParser.PrefixedQualifiedContext ctx) {
-    for (OCLParser.NavigationChainCSContext nav : ctx.navigationChainCS()) {
-      visit(nav);
-    }
-    return null;
-  }
-
-  // ==================== Delegation Methods ====================
-  // Binary and unary operations don't affect symbol table, just traverse operands
-
-  /**
-   * Visits an equality comparison operation (==).
-   *
-   * @param ctx The equality comparison parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitEqualityComparison(OCLParser.EqualityComparisonContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  /**
-   * Visits an inequality comparison operation (!=).
-   *
-   * @param ctx The inequality comparison parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitInequalityComparison(OCLParser.InequalityComparisonContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  /**
-   * Visits a less-than comparison operation (&lt;).
-   *
-   * @param ctx The less-than comparison parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitLessThanComparison(OCLParser.LessThanComparisonContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  /**
-   * Visits a less-than-or-equal comparison operation (&lt;=).
-   *
-   * @param ctx The less-than-or-equal comparison parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitLessThanOrEqualComparison(OCLParser.LessThanOrEqualComparisonContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  /**
-   * Visits a greater-than comparison operation (&gt;).
-   *
-   * @param ctx The greater-than comparison parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitGreaterThanComparison(OCLParser.GreaterThanComparisonContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  /**
-   * Visits a greater-than-or-equal comparison operation (&gt;=).
-   *
-   * @param ctx The greater-than-or-equal comparison parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitGreaterThanOrEqualComparison(OCLParser.GreaterThanOrEqualComparisonContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  /**
-   * Visits a multiplicative operation (*, /, mod).
-   *
-   * @param ctx The multiplicative parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitMultiplicative(OCLParser.MultiplicativeContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  /**
-   * Visits an additive operation (+, -).
-   *
-   * @param ctx The additive parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitAdditive(OCLParser.AdditiveContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  /**
-   * Visits a logical AND operation.
-   *
-   * @param ctx The logical AND parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitLogicalAnd(OCLParser.LogicalAndContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  /**
-   * Visits a logical OR operation.
-   *
-   * @param ctx The logical OR parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitLogicalOr(OCLParser.LogicalOrContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  /**
-   * Visits a logical XOR operation.
-   *
-   * @param ctx The logical XOR parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitLogicalXor(OCLParser.LogicalXorContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  /**
-   * Visits an implication operation (implies).
-   *
-   * @param ctx The implication parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitImplication(OCLParser.ImplicationContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  /**
-   * Visits a unary minus operation (-x).
-   *
-   * @param ctx The unary minus parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitUnaryMinus(OCLParser.UnaryMinusContext ctx) {
-    return visit(ctx.operand);
-  }
-
-  /**
-   * Visits a logical not operation (not x).
-   *
-   * @param ctx The logical not parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitLogicalNot(OCLParser.LogicalNotContext ctx) {
-    return visit(ctx.operand);
-  }
-
-  /**
-   * Visits a message operation (~ operator for cross-metamodel correspondence).
-   *
-   * <p>Example: {@code spacecraft ~ satellite}
-   *
-   * @param ctx The message parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitMessage(OCLParser.MessageContext ctx) {
-    visit(ctx.left);
-    visit(ctx.right);
-    return null;
-  }
-
-  // ==================== Collection Operations with Arguments ====================
-
-  /**
-   * Visits including operation: {@code collection.including(element)}.
-   *
-   * <p>Traverses argument to collect nested let/iterator scopes.
-   *
-   * @param ctx The including operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitIncludingOp(OCLParser.IncludingOpContext ctx) {
-    visit(ctx.arg);
-    return null;
-  }
-
-  /**
-   * Visits excluding operation: {@code collection.excluding(element)}.
-   *
-   * @param ctx The excluding operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitExcludingOp(OCLParser.ExcludingOpContext ctx) {
-    visit(ctx.arg);
-    return null;
-  }
-
-  /**
-   * Visits includes operation: {@code collection.includes(element)}.
-   *
-   * @param ctx The includes operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitIncludesOp(OCLParser.IncludesOpContext ctx) {
-    visit(ctx.arg);
-    return null;
-  }
-
-  /**
-   * Visits excludes operation: {@code collection.excludes(element)}.
-   *
-   * @param ctx The excludes operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitExcludesOp(OCLParser.ExcludesOpContext ctx) {
-    visit(ctx.arg);
-    return null;
-  }
-
-  /**
-   * Visits union operation: {@code collection1.union(collection2)}.
-   *
-   * @param ctx The union operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitUnionOp(OCLParser.UnionOpContext ctx) {
-    visit(ctx.arg);
-    return null;
-  }
-
-  /**
-   * Visits append operation: {@code sequence.append(element)}.
-   *
-   * @param ctx The append operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitAppendOp(OCLParser.AppendOpContext ctx) {
-    visit(ctx.arg);
-    return null;
-  }
-
-  /**
-   * Visits concat operation: {@code string1.concat(string2)}.
-   *
-   * @param ctx The concat operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitConcatOp(OCLParser.ConcatOpContext ctx) {
-    visit(ctx.arg);
-    return null;
-  }
-
-  /**
-   * Visits substring operation: {@code string.substring(start, end)}.
-   *
-   * <p>Traverses both start and end arguments.
-   *
-   * @param ctx The substring operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitSubstringOp(OCLParser.SubstringOpContext ctx) {
-    visit(ctx.start);
-    visit(ctx.end);
-    return null;
-  }
-
-  /**
-   * Visits indexOf operation: {@code string.indexOf(substring)}.
-   *
-   * @param ctx The indexOf operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitIndexOfOp(OCLParser.IndexOfOpContext ctx) {
-    visit(ctx.arg);
-    return null;
-  }
-
-  /**
-   * Visits equalsIgnoreCase operation: {@code string1.equalsIgnoreCase(string2)}.
-   *
-   * @param ctx The equalsIgnoreCase operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitEqualsIgnoreCaseOp(OCLParser.EqualsIgnoreCaseOpContext ctx) {
-    visit(ctx.arg);
-    return null;
-  }
-
-  // ==================== Type Checking Operations ====================
-
-  /**
-   * Visits oclIsKindOf operation: {@code object.oclIsKindOf(Type)}.
-   *
-   * <p>Checks if object is an instance of Type or any of its subtypes.
-   *
-   * @param ctx The oclIsKindOf operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitOclIsKindOfOp(OCLParser.OclIsKindOfOpContext ctx) {
-    visit(ctx.type);
-    return null;
-  }
-
-  /**
-   * Visits oclIsTypeOf operation: {@code object.oclIsTypeOf(Type)}.
-   *
-   * <p>Checks if object is exactly an instance of Type (not subtypes).
-   *
-   * @param ctx The oclIsTypeOf operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitOclIsTypeOfOp(OCLParser.OclIsTypeOfOpContext ctx) {
-    visit(ctx.type);
-    return null;
-  }
-
-  /**
-   * Visits oclAsType operation: {@code object.oclAsType(Type)}.
-   *
-   * <p>Casts object to the specified Type.
-   *
-   * @param ctx The oclAsType operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitOclAsTypeOp(OCLParser.OclAsTypeOpContext ctx) {
-    visit(ctx.type);
-    return null;
-  }
-
-  // ==================== Collection Literals ====================
 
   /**
    * Visits collection literal expression.
@@ -1350,325 +768,11 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitCollectionLiteralExpCS(OCLParser.CollectionLiteralExpCSContext ctx) {
+  public Void visitCollectionLiteralExpCS(MultiModelOCLParser.CollectionLiteralExpCSContext ctx) {
     visit(ctx.collectionKind);
     if (ctx.arguments != null) {
       visit(ctx.arguments);
     }
-    return null;
-  }
-
-  /**
-   * Visits collection literal arguments (the elements inside the collection literal).
-   *
-   * @param ctx The collection arguments parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitCollectionArguments(OCLParser.CollectionArgumentsContext ctx) {
-    for (OCLParser.CollectionLiteralPartCSContext part : ctx.collectionLiteralPartCS()) {
-      visit(part);
-    }
-    return null;
-  }
-
-  /**
-   * Visits a single part of a collection literal (one element or range).
-   *
-   * @param ctx The collection literal part parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitCollectionLiteralPartCS(OCLParser.CollectionLiteralPartCSContext ctx) {
-    for (OCLParser.ExpCSContext exp : ctx.expCS()) {
-      visit(exp);
-    }
-    return null;
-  }
-
-  // ==================== Leaf Operations (No Traversal Needed) ====================
-
-  /**
-   * Visits size operation: {@code collection.size()}.
-   *
-   * <p>No traversal needed - no arguments or nested scopes.
-   *
-   * @param ctx The size operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitSizeOp(OCLParser.SizeOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits first operation: {@code sequence.first()}.
-   *
-   * @param ctx The first operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitFirstOp(OCLParser.FirstOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits last operation: {@code sequence.last()}.
-   *
-   * @param ctx The last operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitLastOp(OCLParser.LastOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits reverse operation: {@code sequence.reverse()}.
-   *
-   * @param ctx The reverse operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitReverseOp(OCLParser.ReverseOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits isEmpty operation: {@code collection.isEmpty()}.
-   *
-   * @param ctx The isEmpty operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitIsEmptyOp(OCLParser.IsEmptyOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits notEmpty operation: {@code collection.notEmpty()}.
-   *
-   * @param ctx The notEmpty operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitNotEmptyOp(OCLParser.NotEmptyOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits flatten operation: {@code nestedCollection.flatten()}.
-   *
-   * <p>Flattens one level of nesting: {@code Set{Set{1,2}, Set{3}} → Set{1,2,3}}
-   *
-   * @param ctx The flatten operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitFlattenOp(OCLParser.FlattenOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits sum operation: {@code collection.sum()}.
-   *
-   * @param ctx The sum operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitSumOp(OCLParser.SumOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits max operation: {@code collection.max()}.
-   *
-   * @param ctx The max operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitMaxOp(OCLParser.MaxOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits min operation: {@code collection.min()}.
-   *
-   * @param ctx The min operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitMinOp(OCLParser.MinOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits avg operation: {@code collection.avg()}.
-   *
-   * @param ctx The avg operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitAvgOp(OCLParser.AvgOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits abs operation: {@code number.abs()}.
-   *
-   * @param ctx The abs operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitAbsOp(OCLParser.AbsOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits floor operation: {@code number.floor()}.
-   *
-   * @param ctx The floor operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitFloorOp(OCLParser.FloorOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits ceil operation: {@code number.ceil()}.
-   *
-   * @param ctx The ceil operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitCeilOp(OCLParser.CeilOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits round operation: {@code number.round()}.
-   *
-   * @param ctx The round operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitRoundOp(OCLParser.RoundOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits lift operation: {@code value.lift()}.
-   *
-   * <p>Wraps singleton value in optional: {@code !5! → ?5?}
-   *
-   * @param ctx The lift operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitLiftOp(OCLParser.LiftOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits toUpper operation: {@code string.toUpper()}.
-   *
-   * @param ctx The toUpper operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitToUpperOp(OCLParser.ToUpperOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits toLower operation: {@code string.toLower()}.
-   *
-   * @param ctx The toLower operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitToLowerOp(OCLParser.ToLowerOpContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits allInstances operation: {@code Type.allInstances()}.
-   *
-   * <p>Returns all instances of a metamodel type from the VSUM.
-   *
-   * @param ctx The allInstances operation parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitAllInstancesOp(OCLParser.AllInstancesOpContext ctx) {
-    return null;
-  }
-
-  // ==================== Literal Nodes ====================
-
-  /**
-   * Visits number literal: {@code 42}, {@code 3.14}.
-   *
-   * <p>No traversal needed - leaf node.
-   *
-   * @param ctx The number literal parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitNumberLit(OCLParser.NumberLitContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits string literal: {@code "hello"}.
-   *
-   * <p>No traversal needed - leaf node.
-   *
-   * @param ctx The string literal parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitStringLit(OCLParser.StringLitContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits boolean literal: {@code true}, {@code false}.
-   *
-   * <p>No traversal needed - leaf node.
-   *
-   * @param ctx The boolean literal parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitBooleanLit(OCLParser.BooleanLitContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits variable reference: {@code x}, {@code myVariable}.
-   *
-   * <p>No traversal needed - leaf node. Variable lookup happens in Pass 2.
-   *
-   * @param ctx The variable expression parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitVariableExpCS(OCLParser.VariableExpCSContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits self reference: {@code self}.
-   *
-   * <p>No traversal needed - leaf node. Self lookup happens in Pass 2.
-   *
-   * @param ctx The self expression parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitSelfExpCS(OCLParser.SelfExpCSContext ctx) {
     return null;
   }
 
@@ -1681,178 +785,8 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitPropertyNav(OCLParser.PropertyNavContext ctx) {
+  public Void visitPropertyNav(MultiModelOCLParser.PropertyNavContext ctx) {
     return null;
-  }
-
-  /**
-   * Visits property access (direct property reference).
-   *
-   * <p>No traversal needed - property access resolved in Pass 2.
-   *
-   * @param ctx The property access parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitPropertyAccess(OCLParser.PropertyAccessContext ctx) {
-    return null;
-  }
-
-  // ==================== Delegation Patterns ====================
-  // These methods delegate to child nodes based on ANTLR labeled alternatives
-
-  /**
-   * Delegates to prefixed expression child node.
-   *
-   * @param ctx The prefixed expression parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitPrefixedExpr(OCLParser.PrefixedExprContext ctx) {
-    return visit(ctx.prefixedExpCS());
-  }
-
-  /**
-   * Delegates to literal expression child node.
-   *
-   * @param ctx The literal parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitLiteral(OCLParser.LiteralContext ctx) {
-    return visit(ctx.literalExpCS());
-  }
-
-  /**
-   * Delegates to if-expression child node.
-   *
-   * @param ctx The conditional parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitConditional(OCLParser.ConditionalContext ctx) {
-    return visit(ctx.ifExpCS());
-  }
-
-  /**
-   * Delegates to let-expression child node.
-   *
-   * @param ctx The let binding parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitLetBinding(OCLParser.LetBindingContext ctx) {
-    return visit(ctx.letExpCS());
-  }
-
-  /**
-   * Delegates to collection literal child node.
-   *
-   * @param ctx The collection literal parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitCollectionLiteral(OCLParser.CollectionLiteralContext ctx) {
-    return visit(ctx.collectionLiteralExpCS());
-  }
-
-  /**
-   * Delegates to type literal child node.
-   *
-   * @param ctx The type literal parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitTypeLiteral(OCLParser.TypeLiteralContext ctx) {
-    return visit(ctx.typeLiteralExpCS());
-  }
-
-  /**
-   * Delegates to nested expression child node.
-   *
-   * @param ctx The nested parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitNested(OCLParser.NestedContext ctx) {
-    return visit(ctx.nestedExpCS());
-  }
-
-  /**
-   * Delegates to self expression child node.
-   *
-   * @param ctx The self parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitSelf(OCLParser.SelfContext ctx) {
-    return visit(ctx.selfExpCS());
-  }
-
-  /**
-   * Delegates to variable expression child node.
-   *
-   * @param ctx The variable parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitVariable(OCLParser.VariableContext ctx) {
-    return visit(ctx.variableExpCS());
-  }
-
-  /**
-   * Delegates to type literal child node.
-   *
-   * @param ctx The type literal expression parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitTypeLiteralExpCS(OCLParser.TypeLiteralExpCSContext ctx) {
-    return visit(ctx.typeLiteralCS());
-  }
-
-  /**
-   * Delegates to collection operation child node.
-   *
-   * @param ctx The collection operation parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitCollectionOperation(OCLParser.CollectionOperationContext ctx) {
-    return visit(ctx.collectionOpCS());
-  }
-
-  /**
-   * Delegates to string operation child node.
-   *
-   * @param ctx The string operation parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitStringOperation(OCLParser.StringOperationContext ctx) {
-    return visit(ctx.stringOpCS());
-  }
-
-  /**
-   * Delegates to iterator operation child node.
-   *
-   * @param ctx The iterator operation parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitIteratorOperation(OCLParser.IteratorOperationContext ctx) {
-    return visit(ctx.iteratorOpCS());
-  }
-
-  /**
-   * Delegates to type operation child node.
-   *
-   * @param ctx The type operation parse tree node
-   * @return Result from child visitor
-   */
-  @Override
-  public Void visitTypeOperation(OCLParser.TypeOperationContext ctx) {
-    return visit(ctx.typeOpCS());
   }
 
   // ==================== Type Expression Nodes (No Symbol Table Impact) ====================
@@ -1860,27 +794,28 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
   /**
    * Visits type expression node.
    *
-   * <p>Type expressions don't affect symbol table - they're resolved during type checking in Pass
-   * 2.
+   * <p>Visiting a type expression has no symbol-table effect; declared types are resolved
+   * explicitly through {@link TypeExpressionResolver}.
    *
    * @param ctx The type expression parse tree node
    * @return null (void visitor)
    */
   @Override
-  public Void visitTypeExpCS(OCLParser.TypeExpCSContext ctx) {
+  public Void visitTypeExpCS(MultiModelOCLParser.TypeExpCSContext ctx) {
     return null; // Type expressions don't affect symbol table
   }
 
   /**
    * Visits type literal node.
    *
-   * <p>Type literals are resolved during type checking, not during symbol table construction.
+   * <p>Visiting a type literal has no symbol-table effect; declared types are resolved explicitly
+   * through {@link TypeExpressionResolver}.
    *
    * @param ctx The type literal parse tree node
    * @return null (void visitor)
    */
   @Override
-  public Void visitTypeLiteralCS(OCLParser.TypeLiteralCSContext ctx) {
+  public Void visitTypeLiteralCS(MultiModelOCLParser.TypeLiteralCSContext ctx) {
     return null;
   }
 
@@ -1893,59 +828,7 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    * @return null (void visitor)
    */
   @Override
-  public Void visitCollectionTypeCS(OCLParser.CollectionTypeCSContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits collection type identifier (Set, Sequence, Bag, OrderedSet).
-   *
-   * <p>No symbol table impact.
-   *
-   * @param ctx The collection type identifier parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitCollectionTypeIdentifier(OCLParser.CollectionTypeIdentifierContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits primitive type node (Integer, String, Boolean, Real).
-   *
-   * <p>No symbol table impact.
-   *
-   * @param ctx The primitive type parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitPrimitiveTypeCS(OCLParser.PrimitiveTypeCSContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits type name expression node.
-   *
-   * <p>Type names are resolved when needed, not during symbol table construction.
-   *
-   * @param ctx The type name expression parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitTypeNameExpCS(OCLParser.TypeNameExpCSContext ctx) {
-    return null;
-  }
-
-  /**
-   * Visits onespace node (grammar rule for whitespace handling).
-   *
-   * <p>No symbol table impact.
-   *
-   * @param ctx The onespace parse tree node
-   * @return null (void visitor)
-   */
-  @Override
-  public Void visitOnespace(OCLParser.OnespaceContext ctx) {
+  public Void visitCollectionTypeCS(MultiModelOCLParser.CollectionTypeCSContext ctx) {
     return null;
   }
 }

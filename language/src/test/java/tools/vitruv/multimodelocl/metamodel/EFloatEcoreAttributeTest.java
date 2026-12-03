@@ -1,18 +1,21 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  * SPDX-License-Identifier: EPL-2.0
  ******************************************************************************/
+
 package tools.vitruv.multimodelocl.metamodel;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
-import org.junit.jupiter.api.BeforeAll;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
-import tools.vitruv.multimodelocl.pipeline.ConstraintResult;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
-import tools.vitruv.multimodelocl.pipeline.MultiModelOCLInterface;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import tools.vitruv.multimodelocl.TestModels;
+import tools.vitruv.multimodelocl.api.MultiModelOclEngine;
+import tools.vitruv.multimodelocl.result.ConstraintResult;
 
 /**
  * Type Matrix: EFloat as Ecore attribute type.
@@ -44,308 +47,104 @@ import tools.vitruv.multimodelocl.pipeline.MultiModelOCLInterface;
  * <p>Note: Cylinder.radius, Tube.outerRadius, Tube.innerRadius and Cone.baseRadius are also EFloat
  * attributes in cad.ecore.
  */
-public class EFloatEcoreAttributeTest {
+@SuppressWarnings("java:S125")
+class EFloatEcoreAttributeTest {
 
   private static final Path CAD_ECORE = Path.of("src/test/resources/test-metamodels/cad.ecore");
   private static final Path CAD_INST = Path.of("brake_disc_and_caliper_plate.cad");
 
-  @BeforeAll
-  public static void setupPaths() {
-    MetamodelWrapper.TEST_MODELS_PATH = Path.of("src/test/resources/test-models");
+  private static ConstraintResult evalCad(String c) {
+    return MultiModelOclEngine.forFiles(new Path[] {CAD_ECORE}, new Path[] {CAD_INST})
+        .withModelDirectory(TestModels.DIRECTORY)
+        .evaluate(c);
   }
 
-  private static ConstraintResult evalCad(String c) throws Exception {
-    return MultiModelOCLInterface.evaluateConstraint(
-        c, new Path[] {CAD_ECORE}, new Path[] {CAD_INST});
-  }
-
-  // ══════════════════════════════════════════════════════════════
-  // self.radius: EFloat attribute → ¡Float! singleton
-  // ══════════════════════════════════════════════════════════════
-
-  @Test
-  public void testSphereRadiusIsFloat() throws Exception {
-    // self.radius > 0 — basic EFloat attribute access
-    ConstraintResult r = evalCad("context cad::Sphere inv:\n  self.radius > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied(), "All sphere radii should be > 0");
-  }
-
-  @Test
-  public void testSphereRadiusEquality() throws Exception {
-    // self.radius == self.radius → ¡Boolean! true (EFloat == EFloat)
-    ConstraintResult r = evalCad("context cad::Sphere inv:\n  self.radius == self.radius");
+  @ParameterizedTest
+  @MethodSource("satisfiedConstraints")
+  void testConstraintSatisfied(String c) {
+    ConstraintResult r = evalCad(c);
     assertTrue(r.isSuccess(), r.toDetailedErrorString());
     assertTrue(r.isSatisfied());
   }
 
-  @Test
-  public void testSphereRadiusComparisonGe() throws Exception {
-    ConstraintResult r = evalCad("context cad::Sphere inv:\n  self.radius >= 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
+  static Stream<String> satisfiedConstraints() {
+    return Stream.of(
+        // Basic EFloat attribute access
+        "context cad::Sphere inv:\n  self.radius > 0",
+        "context cad::Sphere inv:\n  self.radius == self.radius",
+        "context cad::Sphere inv:\n  self.radius >= 0",
+        // EFloat arithmetic promotion rules
+        "context cad::Sphere inv:\n  self.radius + 1 > 0",
+        "context cad::Sphere inv:\n  self.radius * 2 > 0",
+        """
+        context cad::Sphere inv:
+          let r = self.radius in
+          r * r > 0\
+        """,
+        "context cad::Sphere inv:\n  self.radius + 0.5 > 0",
+        "context cad::Sphere inv:\n  self.radius / 2 > 0",
+        // EFloat unary ops: abs() preserves, floor/ceil/round promote
+        "context cad::Sphere inv:\n  self.radius.abs() > 0",
+        "context cad::Sphere inv:\n  self.radius.floor() >= 0",
+        "context cad::Sphere inv:\n  self.radius.ceil() > 0",
+        "context cad::Sphere inv:\n  self.radius.round() >= 0",
+        "context cad::Sphere inv:\n  self.radius.ceiling() > 0",
+        // EFloat in collections
+        "context cad::Sphere inv:\n  cad::Sphere.allInstances().collect(s | s.radius).size() > 0",
+        "context cad::Sphere inv:\n"
+            + "  cad::Sphere.allInstances().select(s | s.radius > 0).size() > 0",
+        """
+        context cad::Sphere inv:
+          cad::Sphere.allInstances().forAll(s | s.radius > 0)\
+        """,
+        "context cad::Sphere inv:\n  cad::Sphere.allInstances().collect(s | s.radius).max() > 0",
+        "context cad::Sphere inv:\n  cad::Sphere.allInstances().collect(s | s.radius).min() > 0",
+        "context cad::Sphere inv:\n  cad::Sphere.allInstances().collect(s | s.radius).sum() > 0",
+        // EFloat in let binding
+        """
+        context cad::Sphere inv:
+          let r = self.radius in
+          r > 0\
+        """,
+        """
+        context cad::Sphere inv:
+          let r = self.radius in
+          r * 2.0 > 0\
+        """,
+        """
+        context cad::Tube inv:
+          let outer = self.outerRadius in
+          let inner = self.innerRadius in
+          outer > inner\
+        """,
+        // Multiple EFloat attributes (Cylinder, Tube, Cone)
+        "context cad::Cylinder inv:\n  self.radius > 0",
+        "context cad::Tube inv:\n  self.outerRadius > 0",
+        "context cad::Tube inv:\n  self.innerRadius >= 0",
+        "context cad::Cone inv:\n  self.baseRadius > 0",
+        """
+        context cad::Tube inv:
+          self.outerRadius > self.innerRadius\
+        """,
+        // EFloat in if-then-else
+        "context cad::Sphere inv:\n  if self.radius > 0 then true else false endif",
+        """
+        context cad::Tube inv:
+          if self.outerRadius > self.innerRadius
+          then self.outerRadius
+          else self.innerRadius
+          endif > 0\
+        """);
   }
 
   @Test
-  public void testSphereRadiusComparisonNegativeFails() throws Exception {
+  void testSphereRadiusComparisonNegativeFails() {
     ConstraintResult r =
-        MultiModelOCLInterface.evaluateConstraint(
-            "context cad::Sphere inv:\n  self.radius < 0",
-            new Path[] {CAD_ECORE},
-            new Path[] {Path.of("Intersecting.cad")});
+        MultiModelOclEngine.forFiles(
+                new Path[] {CAD_ECORE}, new Path[] {Path.of("Intersecting.cad")})
+            .withModelDirectory(TestModels.DIRECTORY)
+            .evaluate("context cad::Sphere inv:\n  self.radius < 0");
     assertTrue(r.isSuccess(), r.toDetailedErrorString());
     assertFalse(r.isSatisfied(), "No sphere should have negative radius");
-  }
-
-  // ══════════════════════════════════════════════════════════════
-  // EFloat arithmetic promotion rules
-  // ══════════════════════════════════════════════════════════════
-
-  @Test
-  public void testFloatPlusIntegerPromotion() throws Exception {
-    // self.radius (¡Float!) + 1 (¡Integer!) → ¡Double!
-    ConstraintResult r = evalCad("context cad::Sphere inv:\n  self.radius + 1 > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testFloatTimesIntegerPromotion() throws Exception {
-    // self.radius * 2 → ¡Double!
-    ConstraintResult r = evalCad("context cad::Sphere inv:\n  self.radius * 2 > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testFloatTimesFloatPromotion() throws Exception {
-    // self.radius * self.radius → ¡Double! (radius^2)
-    ConstraintResult r =
-        evalCad("context cad::Sphere inv:\n" + "  let r = self.radius in\n" + "  r * r > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testFloatPlusDoublePromotion() throws Exception {
-    // self.radius + 0.5 → ¡Double!
-    ConstraintResult r = evalCad("context cad::Sphere inv:\n  self.radius + 0.5 > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testFloatDivideIntegerPromotion() throws Exception {
-    // self.radius / 2 → ¡Double!
-    ConstraintResult r = evalCad("context cad::Sphere inv:\n  self.radius / 2 > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  // ══════════════════════════════════════════════════════════════
-  // EFloat unary ops: abs() preserves, floor/ceil/round promote
-  // ══════════════════════════════════════════════════════════════
-
-  @Test
-  public void testFloatAbsPreservesType() throws Exception {
-    // self.radius.abs() → ¡Float!
-    ConstraintResult r = evalCad("context cad::Sphere inv:\n  self.radius.abs() > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testFloatFloorPromotion() throws Exception {
-    // self.radius.floor() → ¡Double! (promoted)
-    ConstraintResult r = evalCad("context cad::Sphere inv:\n  self.radius.floor() >= 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testFloatCeilPromotion() throws Exception {
-    ConstraintResult r = evalCad("context cad::Sphere inv:\n  self.radius.ceil() > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testFloatRoundPromotion() throws Exception {
-    ConstraintResult r = evalCad("context cad::Sphere inv:\n  self.radius.round() >= 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testFloatCeilingPromotion() throws Exception {
-    ConstraintResult r = evalCad("context cad::Sphere inv:\n  self.radius.ceiling() > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  // ══════════════════════════════════════════════════════════════
-  // EFloat in collections (collect, select, forAll)
-  // ══════════════════════════════════════════════════════════════
-
-  @Test
-  public void testCollectFloatAttribute() throws Exception {
-    // cad::Sphere.allInstances().collect(s | s.radius) → Set{¡Float!}
-    ConstraintResult r =
-        evalCad(
-            "context cad::Sphere inv:\n"
-                + "  cad::Sphere.allInstances().collect(s | s.radius).size() > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testSelectOnFloatPredicate() throws Exception {
-    // select on EFloat attribute
-    ConstraintResult r =
-        evalCad(
-            "context cad::Sphere inv:\n"
-                + "  cad::Sphere.allInstances().select(s | s.radius > 0).size() > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testForAllOnFloatPredicate() throws Exception {
-    ConstraintResult r =
-        evalCad(
-            "context cad::Sphere inv:\n" + "  cad::Sphere.allInstances().forAll(s | s.radius > 0)");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testCollectFloatThenMax() throws Exception {
-    // max() on a Set{¡Float!}
-    ConstraintResult r =
-        evalCad(
-            "context cad::Sphere inv:\n"
-                + "  cad::Sphere.allInstances().collect(s | s.radius).max() > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testCollectFloatThenMin() throws Exception {
-    ConstraintResult r =
-        evalCad(
-            "context cad::Sphere inv:\n"
-                + "  cad::Sphere.allInstances().collect(s | s.radius).min() > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testCollectFloatThenSum() throws Exception {
-    ConstraintResult r =
-        evalCad(
-            "context cad::Sphere inv:\n"
-                + "  cad::Sphere.allInstances().collect(s | s.radius).sum() > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  // ══════════════════════════════════════════════════════════════
-  // EFloat in let binding
-  // ══════════════════════════════════════════════════════════════
-
-  @Test
-  public void testFloatInLetBinding() throws Exception {
-    ConstraintResult r =
-        evalCad("context cad::Sphere inv:\n" + "  let r = self.radius in\n" + "  r > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testFloatLetArithmetic() throws Exception {
-    ConstraintResult r =
-        evalCad("context cad::Sphere inv:\n" + "  let r = self.radius in\n" + "  r * r > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testFloatLetComparisonToOtherFloat() throws Exception {
-    // Tube.outerRadius > Tube.innerRadius (both EFloat)
-    ConstraintResult r =
-        evalCad(
-            "context cad::Tube inv:\n"
-                + "  let outer = self.outerRadius in\n"
-                + "  let inner = self.innerRadius in\n"
-                + "  outer > inner");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  // ══════════════════════════════════════════════════════════════
-  // Multiple EFloat attributes (Cylinder, Tube, Cone)
-  // ══════════════════════════════════════════════════════════════
-
-  @Test
-  public void testCylinderRadiusIsFloat() throws Exception {
-    ConstraintResult r = evalCad("context cad::Cylinder inv:\n  self.radius > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testTubeOuterRadiusIsFloat() throws Exception {
-    ConstraintResult r = evalCad("context cad::Tube inv:\n  self.outerRadius > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testTubeInnerRadiusIsFloat() throws Exception {
-    ConstraintResult r = evalCad("context cad::Tube inv:\n  self.innerRadius >= 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testConeBaseRadiusIsFloat() throws Exception {
-    ConstraintResult r = evalCad("context cad::Cone inv:\n  self.baseRadius > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testTwoFloatAttributesComparison() throws Exception {
-    // outerRadius > innerRadius (two EFloat attrs from same object)
-    ConstraintResult r =
-        evalCad("context cad::Tube inv:\n" + "  self.outerRadius > self.innerRadius");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  // ══════════════════════════════════════════════════════════════
-  // EFloat in if-then-else
-  // ══════════════════════════════════════════════════════════════
-
-  @Test
-  public void testFloatInIfCondition() throws Exception {
-    ConstraintResult r =
-        evalCad("context cad::Sphere inv:\n" + "  if self.radius > 0 then true else false endif");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testFloatInIfThenElseBranches() throws Exception {
-    // if cond then EFloat else EFloat → ¡Float! result
-    ConstraintResult r =
-        evalCad(
-            "context cad::Tube inv:\n"
-                + "  if self.outerRadius > self.innerRadius\n"
-                + "  then self.outerRadius\n"
-                + "  else self.innerRadius\n"
-                + "  endif > 0");
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
   }
 }

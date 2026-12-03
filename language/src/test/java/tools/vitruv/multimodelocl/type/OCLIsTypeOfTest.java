@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,38 +10,42 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.type;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.net.URISyntaxException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Stream;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.tree.ParseTree;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import tools.vitruv.multimodelocl.DummyTestSpecification;
-import tools.vitruv.multimodelocl.OCLLexer;
-import tools.vitruv.multimodelocl.OCLParser;
+import tools.vitruv.multimodelocl.MultiModelOCLLexer;
+import tools.vitruv.multimodelocl.MultiModelOCLParser;
+import tools.vitruv.multimodelocl.TestModels;
+import tools.vitruv.multimodelocl.api.MultiModelOclEngine;
 import tools.vitruv.multimodelocl.common.ErrorCollector;
-import tools.vitruv.multimodelocl.evaluator.OCLElement;
-import tools.vitruv.multimodelocl.evaluator.Value;
-import tools.vitruv.multimodelocl.pipeline.ConstraintResult;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapperInterface;
-import tools.vitruv.multimodelocl.pipeline.MultiModelOCLInterface;
+import tools.vitruv.multimodelocl.evaluator.value.OCLElement;
+import tools.vitruv.multimodelocl.evaluator.value.Value;
+import tools.vitruv.multimodelocl.model.ModelAccess;
+import tools.vitruv.multimodelocl.result.ConstraintResult;
 import tools.vitruv.multimodelocl.symboltable.ScopeAnnotator;
 import tools.vitruv.multimodelocl.symboltable.SymbolTable;
 import tools.vitruv.multimodelocl.symboltable.SymbolTableBuilder;
 import tools.vitruv.multimodelocl.symboltable.SymbolTableImpl;
-import tools.vitruv.multimodelocl.typechecker.Type;
 import tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor;
+import tools.vitruv.multimodelocl.types.Type;
 
 /**
- * Comprehensive test suite for the {@code oclIsTypeOf} type checking operation in
- * MultiModelOCLInterface.
+ * Comprehensive test suite for the {@code oclIsTypeOf} type checking operation in MultiModelOCL.
  *
  * <p>Unlike {@code oclIsKindOf}, {@code oclIsTypeOf} checks for exact type match (no subtype
  * inheritance).
@@ -50,7 +54,7 @@ import tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor;
  * @see tools.vitruv.multimodelocl.evaluator.EvaluationVisitor Evaluates oclIsTypeOf operations
  * @see tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor Type checks oclIsTypeOf expressions
  */
-public class OCLIsTypeOfTest extends DummyTestSpecification {
+class OCLIsTypeOfTest extends DummyTestSpecification {
 
   private static final Path SPACEMISSION_ECORE =
       Path.of("src/test/resources/test-metamodels/spaceMission.ecore");
@@ -61,140 +65,72 @@ public class OCLIsTypeOfTest extends DummyTestSpecification {
   private static final Path SPACECRAFT_ATLAS = Path.of("spacecraft-atlas.spacemission");
   private static final Path SATELLITE_VOYAGER = Path.of("satellite-voyager.satellitesystem");
 
-  @BeforeAll
-  public static void setupPaths() {
-    MetamodelWrapper.TEST_MODELS_PATH = Path.of("src/test/resources/test-models");
+  // ==================== Single-element type checking ====================
+
+  @ParameterizedTest
+  @MethodSource("singleElementTrueExpressions")
+  void testSingleElementIsTypeOfSelf(String expression) {
+    assertSingleBool(compile(expression), true);
   }
 
-  // ==================== Integer Type Checking ====================
-
-  /** Tests Integer is type of Integer → {@code [true]}. */
-  @Test
-  public void testIntegerIsTypeOfInteger() {
-    assertSingleBool(compile("Set{5}.oclIsTypeOf(Integer)"), true);
+  static Stream<String> singleElementTrueExpressions() {
+    return Stream.of(
+        "Set{5}.oclIsTypeOf(Integer)",
+        "Set{\"hello\"}.oclIsTypeOf(String)", "Set{true}.oclIsTypeOf(Boolean)");
   }
 
-  /** Tests Integer is NOT type of String → {@code [false]}. */
-  @Test
-  public void testIntegerIsTypeOfString() {
-    assertSingleBool(compile("Set{5}.oclIsTypeOf(String)"), false);
+  @ParameterizedTest
+  @MethodSource("singleElementFalseExpressions")
+  void testSingleElementIsNotTypeOf(String expression) {
+    assertSingleBool(compile(expression), false);
   }
 
-  /** Tests Integer is NOT type of Boolean → {@code [false]}. */
-  @Test
-  public void testIntegerIsTypeOfBoolean() {
-    assertSingleBool(compile("Set{5}.oclIsTypeOf(Boolean)"), false);
-  }
-
-  // ==================== String Type Checking ====================
-
-  /** Tests String is type of String → {@code [true]}. */
-  @Test
-  public void testStringIsTypeOfString() {
-    assertSingleBool(compile("Set{\"hello\"}.oclIsTypeOf(String)"), true);
-  }
-
-  /** Tests String is NOT type of Integer → {@code [false]}. */
-  @Test
-  public void testStringIsTypeOfInteger() {
-    assertSingleBool(compile("Set{\"hello\"}.oclIsTypeOf(Integer)"), false);
-  }
-
-  /** Tests String is NOT type of Boolean → {@code [false]}. */
-  @Test
-  public void testStringIsTypeOfBoolean() {
-    assertSingleBool(compile("Set{\"hello\"}.oclIsTypeOf(Boolean)"), false);
-  }
-
-  // ==================== Boolean Type Checking ====================
-
-  /** Tests Boolean is type of Boolean → {@code [true]}. */
-  @Test
-  public void testBooleanIsTypeOfBoolean() {
-    assertSingleBool(compile("Set{true}.oclIsTypeOf(Boolean)"), true);
-  }
-
-  /** Tests Boolean is NOT type of Integer → {@code [false]}. */
-  @Test
-  public void testBooleanIsTypeOfInteger() {
-    assertSingleBool(compile("Set{true}.oclIsTypeOf(Integer)"), false);
-  }
-
-  /** Tests Boolean is NOT type of String → {@code [false]}. */
-  @Test
-  public void testBooleanIsTypeOfString() {
-    assertSingleBool(compile("Set{false}.oclIsTypeOf(String)"), false);
+  static Stream<String> singleElementFalseExpressions() {
+    return Stream.of(
+        "Set{5}.oclIsTypeOf(String)",
+        "Set{5}.oclIsTypeOf(Boolean)",
+        "Set{\"hello\"}.oclIsTypeOf(Integer)",
+        "Set{\"hello\"}.oclIsTypeOf(Boolean)",
+        "Set{true}.oclIsTypeOf(Integer)",
+        "Set{false}.oclIsTypeOf(String)");
   }
 
   // ==================== Multiple Elements ====================
 
-  /** Tests all Integer elements → all true: {@code Set{1,2,3}.oclIsTypeOf(Integer)}. */
-  @Test
-  public void testMultipleIntegersIsTypeOfInteger() {
-    Value result = compile("Set{1, 2, 3}.oclIsTypeOf(Integer)");
-    assertSize(result, 3);
+  @ParameterizedTest
+  @MethodSource("multipleElementExpressions")
+  void testMultipleElementsTypeOf(String expr, int expectedSize, boolean expectedAll) {
+    Value result = compile(expr);
+    assertSize(result, expectedSize);
     for (OCLElement elem : result.getElements()) {
-      assertTrue(((OCLElement.BoolValue) elem).value());
+      assertEquals(expectedAll, ((OCLElement.BoolValue) elem).value());
     }
   }
 
-  /** Tests Integer elements checked against String → all false. */
-  @Test
-  public void testMultipleIntegersIsTypeOfString() {
-    Value result = compile("Set{1, 2, 3}.oclIsTypeOf(String)");
-    assertSize(result, 3);
-    for (OCLElement elem : result.getElements()) {
-      assertFalse(((OCLElement.BoolValue) elem).value());
-    }
-  }
-
-  /** Tests all String elements → all true. */
-  @Test
-  public void testMultipleStringsIsTypeOfString() {
-    Value result = compile("Set{\"a\", \"b\", \"c\"}.oclIsTypeOf(String)");
-    assertSize(result, 3);
-    for (OCLElement elem : result.getElements()) {
-      assertTrue(((OCLElement.BoolValue) elem).value());
-    }
-  }
-
-  /** Tests Boolean Set with duplicates: {true,false,true} → 2 elements, both true. */
-  @Test
-  public void testMultipleBooleansIsTypeOfBoolean() {
-    Value result = compile("Set{true, false, true}.oclIsTypeOf(Boolean)");
-    assertSize(result, 2);
-    for (OCLElement elem : result.getElements()) {
-      assertTrue(((OCLElement.BoolValue) elem).value());
-    }
+  static Stream<Arguments> multipleElementExpressions() {
+    return Stream.of(
+        Arguments.of("Set{1, 2, 3}.oclIsTypeOf(Integer)", 3, true),
+        Arguments.of("Set{1, 2, 3}.oclIsTypeOf(String)", 3, false),
+        Arguments.of("Set{\"a\", \"b\", \"c\"}.oclIsTypeOf(String)", 3, true),
+        Arguments.of("Set{true, false, true}.oclIsTypeOf(Boolean)", 2, true),
+        Arguments.of("Sequence{1, 2, 3}.oclIsTypeOf(Integer)", 3, true));
   }
 
   // ==================== Empty Collection ====================
 
   /** Tests empty collection → empty result. */
   @Test
-  public void testEmptyCollectionIsTypeOf() {
+  void testEmptyCollectionIsTypeOf() {
     assertSize(compile("Set{}.oclIsTypeOf(Integer)"), 0);
-  }
-
-  // ==================== Sequence Preservation ====================
-
-  /** Tests Sequence order preserved: {@code Sequence{1,2,3}.oclIsTypeOf(Integer)} → all true. */
-  @Test
-  public void testSequencePreservesOrder() {
-    Value result = compile("Sequence{1, 2, 3}.oclIsTypeOf(Integer)");
-    assertSize(result, 3);
-    for (OCLElement elem : result.getElements()) {
-      assertTrue(((OCLElement.BoolValue) elem).value());
-    }
   }
 
   // ==================== Type Checking ====================
 
   /** Tests type checker infers Collection(Boolean) as result type. */
   @Test
-  public void testTypeCheckReturnsBoolean() {
+  void testTypeCheckReturnsBoolean() {
     ParseTree tree = parse("Set{5}.oclIsTypeOf(Integer)");
-    MetamodelWrapperInterface dummySpec = buildDummySpec();
+    ModelAccess dummySpec = buildDummySpec();
     SymbolTable symbolTable = new SymbolTableImpl(dummySpec);
     ScopeAnnotator scopeAnnotator = new ScopeAnnotator();
     ErrorCollector errors = new ErrorCollector();
@@ -213,9 +149,9 @@ public class OCLIsTypeOfTest extends DummyTestSpecification {
 
   /** Tests type checker preserves Sequence collection kind. */
   @Test
-  public void testTypeCheckPreservesCollectionKind() {
+  void testTypeCheckPreservesCollectionKind() {
     ParseTree tree = parse("Sequence{1, 2}.oclIsTypeOf(Integer)");
-    MetamodelWrapperInterface dummySpec = buildDummySpec();
+    ModelAccess dummySpec = buildDummySpec();
     SymbolTable symbolTable = new SymbolTableImpl(dummySpec);
     ScopeAnnotator scopeAnnotator = new ScopeAnnotator();
     ErrorCollector errors = new ErrorCollector();
@@ -237,7 +173,7 @@ public class OCLIsTypeOfTest extends DummyTestSpecification {
 
   /** Tests mixed types checking for Integer: {1,"hello",true} → {true,false,false}. */
   @Test
-  public void testMixedTypesInCollection() {
+  void testMixedTypesInCollection() {
     Value result = compile("Sequence{1, \"hello\", true}.oclIsTypeOf(Integer)");
     assertSize(result, 3);
     List<OCLElement> elements = result.getElements();
@@ -248,7 +184,7 @@ public class OCLIsTypeOfTest extends DummyTestSpecification {
 
   /** Tests mixed types checking for String: {1,"hello",true,"world"} → {false,true,false,true}. */
   @Test
-  public void testMixedTypesCheckingForString() {
+  void testMixedTypesCheckingForString() {
     Value result = compile("Sequence{1, \"hello\", true, \"world\"}.oclIsTypeOf(String)");
     assertSize(result, 4);
     List<OCLElement> elements = result.getElements();
@@ -260,19 +196,21 @@ public class OCLIsTypeOfTest extends DummyTestSpecification {
 
   /** Tests {1,"test",true}.oclIsTypeOf(Boolean) → exactly one true. */
   @Test
-  public void testAllDifferentTypesCheckBoolean() {
+  void testAllDifferentTypesCheckBoolean() {
     Value result = compile("Set{1, \"test\", true}.oclIsTypeOf(Boolean)");
     assertSize(result, 3);
     int trueCount = 0;
     for (OCLElement elem : result.getElements()) {
-      if (((OCLElement.BoolValue) elem).value()) trueCount++;
+      if (((OCLElement.BoolValue) elem).value()) {
+        trueCount++;
+      }
     }
     assertEquals(1, trueCount, "Exactly one element should be Boolean");
   }
 
   /** Tests all Strings checked against Integer → all false. */
   @Test
-  public void testEmptyResultFromMixedCollection() {
+  void testEmptyResultFromMixedCollection() {
     Value result = compile("Set{\"hello\", \"world\", \"test\"}.oclIsTypeOf(Integer)");
     assertSize(result, 3);
     for (OCLElement elem : result.getElements()) {
@@ -285,7 +223,7 @@ public class OCLIsTypeOfTest extends DummyTestSpecification {
    * {true,true,false,false,false,false}.
    */
   @Test
-  public void testNestedCollectionsWithMixedTypes() {
+  void testNestedCollectionsWithMixedTypes() {
     Value result =
         compile(
             "Sequence{Set{1, 2}, Set{\"a\", \"b\"}, Set{true,"
@@ -302,69 +240,52 @@ public class OCLIsTypeOfTest extends DummyTestSpecification {
 
   // ==================== Metamodel Type Checking ====================
 
-  /** Tests Spacecraft instance is exactly of type Spacecraft → {@code [true]}. */
-  @Test
-  public void testSpacecraftIsTypeOfSpacecraft() throws Exception {
-    String constraint =
-        """
-context spaceMission::Spacecraft inv typeOfSpacecraft:
-  spaceMission::Spacecraft.allInstances().oclIsTypeOf(spaceMission::Spacecraft).forAll(b | b)
-""";
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE},
-            new Path[] {SPACECRAFT_VOYAGER, SATELLITE_VOYAGER});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed");
-    assertTrue(result.isSatisfied(), "Spacecraft instances should be exactly of type Spacecraft");
+  @ParameterizedTest
+  @MethodSource("metamodelTypeOfSatisfiedConstraints")
+  void testMetamodelTypeOfConstraintSatisfied(String constraint) {
+    ConstraintResult r =
+        MultiModelOclEngine.forFiles(
+                new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE},
+                new Path[] {SPACECRAFT_VOYAGER, SATELLITE_VOYAGER})
+            .withModelDirectory(TestModels.DIRECTORY)
+            .evaluate(constraint);
+    assertTrue(r.isSuccess(), "Evaluation should succeed");
+    assertTrue(r.isSatisfied());
   }
 
-  /** Tests Spacecraft instance is NOT exactly of type Satellite → all false, constraint fails. */
+  static Stream<String> metamodelTypeOfSatisfiedConstraints() {
+    return Stream.of(
+"""
+context spaceMission::Spacecraft inv typeOfSpacecraft:
+  spaceMission::Spacecraft.allInstances().oclIsTypeOf(spaceMission::Spacecraft).forAll(b | b)
+""",
+"""
+context satelliteSystem::Satellite inv typeOfSatellite:
+  satelliteSystem::Satellite.allInstances().oclIsTypeOf(satelliteSystem::Satellite).forAll(b | b)
+""");
+  }
+
+  /** Spacecraft is NOT exactly of type Satellite → constraint fails. */
   @Test
-  public void testSpacecraftIsNotTypeOfSatellite() throws Exception {
+  void testSpacecraftIsNotTypeOfSatellite() {
     String constraint =
-        """
+"""
 context spaceMission::Spacecraft inv typeOfSatellite:
   spaceMission::Spacecraft.allInstances().oclIsTypeOf(satelliteSystem::Satellite).forAll(b | b)
 """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE},
-            new Path[] {SPACECRAFT_VOYAGER, SATELLITE_VOYAGER});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed");
-    assertFalse(result.isSatisfied(), "Spacecraft is not of type Satellite");
+    ConstraintResult r =
+        MultiModelOclEngine.forFiles(
+                new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE},
+                new Path[] {SPACECRAFT_VOYAGER, SATELLITE_VOYAGER})
+            .withModelDirectory(TestModels.DIRECTORY)
+            .evaluate(constraint);
+    assertTrue(r.isSuccess(), "Evaluation should succeed");
+    assertFalse(r.isSatisfied(), "Spacecraft is not of type Satellite");
   }
 
-  /** Tests Satellite instances are exactly of type Satellite → all true. */
+  /** Tests oclIsTypeOf used inside select iterator (uses extra instance file SPACECRAFT_ATLAS). */
   @Test
-  public void testSatelliteIsTypeOfSatellite() throws Exception {
-    String constraint =
-        """
-context satelliteSystem::Satellite inv typeOfSatellite:
-  satelliteSystem::Satellite.allInstances().oclIsTypeOf(satelliteSystem::Satellite).forAll(b | b)
-""";
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE},
-            new Path[] {SPACECRAFT_VOYAGER, SATELLITE_VOYAGER});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed");
-    assertTrue(result.isSatisfied(), "Satellite instances should be exactly of type Satellite");
-  }
-
-  /**
-   * Tests mixed allInstances() results filtered by oclIsTypeOf. Only Spacecraft instances should
-   * pass oclIsTypeOf(Spacecraft).
-   */
-  @Test
-  public void testOclIsTypeOfUsedInSelect() throws Exception {
+  void testOclIsTypeOfUsedInSelect() {
     String constraint =
         """
         context spaceMission::Spacecraft inv typeOfInSelect:
@@ -372,15 +293,14 @@ context satelliteSystem::Satellite inv typeOfSatellite:
             sc.oclIsTypeOf(spaceMission::Spacecraft)
           ).size() > 0
         """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE},
-            new Path[] {SPACECRAFT_VOYAGER, SPACECRAFT_ATLAS, SATELLITE_VOYAGER});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed");
-    assertTrue(result.isSatisfied(), "Should find Spacecraft instances via oclIsTypeOf");
+    ConstraintResult r =
+        MultiModelOclEngine.forFiles(
+                new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE},
+                new Path[] {SPACECRAFT_VOYAGER, SPACECRAFT_ATLAS, SATELLITE_VOYAGER})
+            .withModelDirectory(TestModels.DIRECTORY)
+            .evaluate(constraint);
+    assertTrue(r.isSuccess(), "Evaluation should succeed");
+    assertTrue(r.isSatisfied(), "Should find Spacecraft instances via oclIsTypeOf");
   }
 
   /**
@@ -388,10 +308,10 @@ context satelliteSystem::Satellite inv typeOfSatellite:
    * p.oclIsTypeOf(Integer)) should filter correctly.
    */
   @Test
-  public void testOclIsTypeOfAsSelectPredicate() {
+  void testOclIsTypeOfAsSelectPredicate() {
     Value result = compile("Sequence{1, \"hello\", true}.select(p | p.oclIsTypeOf(Integer))");
     assertSize(result, 1);
-    assertTrue(((OCLElement.IntValue) result.getElements().get(0)).value() == 1);
+    assertEquals(1, ((OCLElement.IntValue) result.getElements().get(0)).value());
   }
 
   /**
@@ -399,7 +319,7 @@ context satelliteSystem::Satellite inv typeOfSatellite:
    * collection.select(p | p.oclIsTypeOf(T)).size() > 0
    */
   @Test
-  public void testOclIsTypeOfSelectThenSize() {
+  void testOclIsTypeOfSelectThenSize() {
     Value result =
         compile("Sequence{1, \"hello\", true, 2}.select(p | p.oclIsTypeOf(Integer)).size()");
     assertSingleInt(result, 2);
@@ -410,11 +330,8 @@ context satelliteSystem::Satellite inv typeOfSatellite:
   /** Overrides parse entry point to use {@code infixedExpCS()} for oclIsTypeOf expressions. */
   @Override
   protected ParseTree parse(String input) {
-    CommonTokenStream tokens = new CommonTokenStream(new OCLLexer(CharStreams.fromString(input)));
-    return new OCLParser(tokens).infixedExpCS();
-  }
-
-  private static Path resourcePath(String name) throws URISyntaxException {
-    return Path.of(OCLIsTypeOfTest.class.getClassLoader().getResource(name).toURI());
+    CommonTokenStream tokens =
+        new CommonTokenStream(new MultiModelOCLLexer(CharStreams.fromString(input)));
+    return new MultiModelOCLParser(tokens).infixedExpCS();
   }
 }

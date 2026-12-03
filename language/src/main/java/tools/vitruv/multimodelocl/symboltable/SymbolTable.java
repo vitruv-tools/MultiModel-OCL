@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,9 +10,10 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.symboltable;
 
-import tools.vitruv.multimodelocl.typechecker.Type;
+import tools.vitruv.multimodelocl.types.Type;
 
 /**
  * Interface for the symbol table of the OCL compiler.
@@ -23,7 +24,6 @@ import tools.vitruv.multimodelocl.typechecker.Type;
  * <ul>
  *   <li><b>Variables</b> (local variables, iterator variables, parameters)
  *   <li><b>Types</b> (metaclasses from the underlying metamodels)
- *   <li><b>Operations</b> (OCL operations)
  * </ul>
  *
  * <p>The symbol table supports entering and leaving scopes during tree traversal and delegates
@@ -65,7 +65,7 @@ public interface SymbolTable {
   /**
    * Returns the global (outermost) scope.
    *
-   * <p>The global scope contains globally defined symbols such as types and operations.
+   * <p>The global scope contains globally defined symbols such as types.
    *
    * @return the global scope
    */
@@ -89,13 +89,6 @@ public interface SymbolTable {
    */
   void defineType(TypeSymbol symbol);
 
-  /**
-   * Defines an operation symbol in the global scope.
-   *
-   * @param symbol the operation symbol to define
-   */
-  void defineOperation(OperationSymbol symbol);
-
   // ---------------------------------------------------------------------------
   // Type-safe symbol resolution
   // ---------------------------------------------------------------------------
@@ -116,14 +109,6 @@ public interface SymbolTable {
    */
   TypeSymbol resolveType(String name);
 
-  /**
-   * Resolves an operation symbol by name.
-   *
-   * @param name the name of the operation
-   * @return the resolved operation symbol, or {@code null} if not found
-   */
-  OperationSymbol resolveOperation(String name);
-
   // ---------------------------------------------------------------------------
   // Type lookup
   // ---------------------------------------------------------------------------
@@ -135,7 +120,21 @@ public interface SymbolTable {
    * corresponding {@link Type} representations.
    *
    * @param typeName the name of the type
-   * @return the corresponding {@link Type}, or {@code null} if not found
+   * @return the corresponding {@link Type}, or {@code null} if not found or ambiguous (see {@link
+   *     #ambiguityOf})
    */
   Type lookupType(String typeName);
+
+  /**
+   * Explains why an unqualified type name is ambiguous: it names an enumeration and a class, or
+   * several enumerations, in the loaded metamodels. {@link #lookupType} resolves no ambiguous name,
+   * so that it never binds silently to one of the candidates.
+   *
+   * @param typeName the type name
+   * @return an error message that lists the candidates and asks to qualify the name, or {@code
+   *     null} if the name is not ambiguous
+   */
+  default String ambiguityOf(String typeName) {
+    return null;
+  }
 }

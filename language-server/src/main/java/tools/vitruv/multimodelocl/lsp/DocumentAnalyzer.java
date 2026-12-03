@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -7,35 +7,34 @@
  *
  * SPDX-License-Identifier: EPL-2.0
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.lsp;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.antlr.v4.runtime.CharStreams;
-import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.tree.ParseTreeProperty;
 import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.DiagnosticSeverity;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
-import tools.vitruv.multimodelocl.OCLLexer;
-import tools.vitruv.multimodelocl.OCLParser;
+import tools.vitruv.multimodelocl.MultiModelOCLParser;
+import tools.vitruv.multimodelocl.adapter.emf.MetamodelWrapper;
+import tools.vitruv.multimodelocl.analysis.OclAnalysis;
+import tools.vitruv.multimodelocl.analysis.OclAnalyzer;
+import tools.vitruv.multimodelocl.analysis.SyntaxError;
 import tools.vitruv.multimodelocl.common.CompileError;
-import tools.vitruv.multimodelocl.common.ErrorCollector;
+import tools.vitruv.multimodelocl.common.EditDistance;
 import tools.vitruv.multimodelocl.common.ErrorSeverity;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
-import tools.vitruv.multimodelocl.symboltable.ScopeAnnotator;
-import tools.vitruv.multimodelocl.symboltable.SymbolTableBuilder;
-import tools.vitruv.multimodelocl.symboltable.SymbolTableImpl;
-import tools.vitruv.multimodelocl.typechecker.Type;
-import tools.vitruv.multimodelocl.typechecker.TypeCheckVisitor;
+import tools.vitruv.multimodelocl.types.Type;
 
 /**
- * Runs the 2-pass analysis pipeline (symbol-table construction + type checking) on the current
- * document text and produces a {@link DocumentAnalysis}.
+ * Runs {@link OclAnalyzer} in tolerant mode (symbol-table construction + type checking, also after
+ * syntax errors) on the current document text and turns its result into a {@link DocumentAnalysis}
+ * with LSP diagnostics.
  *
  * <p>The evaluation pass (Pass 3) is intentionally omitted — the language server performs static
  * analysis only; constraint evaluation is handled separately by the CLI runner.
@@ -52,6 +51,11 @@ public class DocumentAnalyzer {
 
   private final MetamodelWrapper wrapper;
 
+  /**
+   * Creates a document analyzer backed by the given metamodel wrapper.
+   *
+   * @param wrapper metamodel and instance access used during type checking
+   */
   public DocumentAnalyzer(MetamodelWrapper wrapper) {
     this.wrapper = wrapper;
   }
@@ -83,13 +87,16 @@ public class DocumentAnalyzer {
    *
    * <p>Never throws — all exceptions are swallowed and reported as an internal-error diagnostic so
    * that the language server remains stable even when the document is in an extreme broken state.
+   *
+   * @param documentText the full document source
+   * @return the analysis result, including any diagnostics
    */
   public DocumentAnalysis analyze(String documentText) {
     List<Diagnostic> diagnostics = new ArrayList<>();
-    OCLParser.ContextDeclCSContext tree = null;
+    MultiModelOCLParser.ContextDeclCSContext tree = null;
     ParseTreeProperty<Type> nodeTypes = null;
 
-    // Strip import declarations before parsing — the OCL grammar has no import rule.
+    // Strip import declarations before parsing — the MultiModelOCL grammar has no import rule.
     // We replace them with blank comments to preserve line numbers for diagnostics.
     documentText = stripImportLines(documentText);
 
@@ -97,61 +104,47 @@ public class DocumentAnalyzer {
     checkAnnotationKeywordTypos(documentText, diagnostics);
 
     try {
-      // -----------------------------------------------------------------------
-      // Lexer + Parser
-      // -----------------------------------------------------------------------
+      // Lexer, parser and both passes, which always run so that hover and completion get what the
+      // passes produce even for a document with syntax errors
+      OclAnalysis analysis =
+          OclAnalyzer.analyze(
+              documentText, wrapper, OclAnalyzer.Mode.TOLERANT, new OclErrorStrategy());
+      tree = analysis.tree();
+      nodeTypes = analysis.nodeTypes();
+
+      // Lexer and parser errors get keyword-typo suggestions; trailing input after the point where
+      // the parser stopped (always last) is reported as the analyzer words it
       LspErrorListener errorListener = new LspErrorListener();
-
-      OCLLexer lexer = new OCLLexer(CharStreams.fromString(documentText));
-      lexer.removeErrorListeners();
-      lexer.addErrorListener(errorListener);
-
-      CommonTokenStream tokens = new CommonTokenStream(lexer);
-
-      OCLParser parser = new OCLParser(tokens);
-      parser.removeErrorListeners();
-      parser.addErrorListener(errorListener);
-      parser.setErrorHandler(new OclErrorStrategy());
-
-      tree = parser.contextDeclCS();
-      List<Diagnostic> syntaxDiags = errorListener.getDiagnostics();
-      diagnostics.addAll(syntaxDiags);
-
-      // -----------------------------------------------------------------------
-      // Pass 1 – Symbol Table Construction
-      // -----------------------------------------------------------------------
-      ErrorCollector errors = new ErrorCollector();
-      SymbolTableImpl symbolTable = new SymbolTableImpl(wrapper);
-      ScopeAnnotator scopeAnnotator = new ScopeAnnotator();
-
-      try {
-        SymbolTableBuilder builder =
-            new SymbolTableBuilder(symbolTable, wrapper, errors, scopeAnnotator);
-        builder.visit(tree);
-      } catch (Exception e) {
-        LOG.fine(() -> "[OCL-LS] SymbolTableBuilder error: " + e.getMessage());
+      for (SyntaxError error : analysis.reportedSyntaxErrors()) {
+        if (error.kind() != SyntaxError.Kind.TRAILING_INPUT) {
+          errorListener.add(error);
+        }
+      }
+      List<Diagnostic> parserDiags = errorListener.getDiagnostics();
+      diagnostics.addAll(parserDiags);
+      for (SyntaxError error : analysis.reportedSyntaxErrors()) {
+        if (error.kind() == SyntaxError.Kind.TRAILING_INPUT) {
+          diagnostics.add(toDiagnostic(error));
+        }
       }
 
-      // -----------------------------------------------------------------------
-      // Pass 2 – Type Checking (always run for hover/completion even with errors)
-      // -----------------------------------------------------------------------
-      try {
-        TypeCheckVisitor typeChecker =
-            new TypeCheckVisitor(symbolTable, wrapper, errors, scopeAnnotator);
-        typeChecker.visit(tree);
-        nodeTypes = typeChecker.getNodeTypes();
-      } catch (Exception e) {
-        LOG.fine(() -> "[OCL-LS] TypeCheckVisitor error: " + e.getMessage());
+      // A crashed pass: the diagnostics below are incomplete. One internal-error diagnostic per
+      // document is enough.
+      for (OclAnalysis.PassCrash crash : analysis.crashes()) {
+        LOG.log(Level.WARNING, "[OCL-LS] " + crash.pass() + " crashed", crash.exception());
       }
+      analysis.crashes().stream()
+          .findFirst()
+          .ifPresent(crash -> diagnostics.add(internalError(crash.pass(), crash.exception())));
 
       // -----------------------------------------------------------------------
-      // Convert ErrorCollector entries to LSP Diagnostics
-      // Type-checker errors for those orphaned nodes are suppressed to prevent
-      // squiggles bleeding into the previous constraint's invariant body.
+      // Convert the passes' errors to LSP Diagnostics. Pass errors inside invariants that ANTLR's
+      // error recovery mis-parented (see findOrphanedInvRanges) are suppressed, so that squiggles
+      // do not bleed into the previous constraint. Only the parser's own errors indicate such a
+      // recovery: trailing input lies after the parse tree.
       // -----------------------------------------------------------------------
-
-      List<int[]> orphanedRanges = findOrphanedInvRanges(tree, syntaxDiags);
-      for (CompileError error : errors.getErrors()) {
+      List<int[]> orphanedRanges = findOrphanedInvRanges(tree, parserDiags);
+      for (CompileError error : analysis.errors()) {
         int errLine = Math.max(0, error.getLine() - 1); // 0-based
         boolean orphaned = false;
         for (int[] r : orphanedRanges) {
@@ -160,7 +153,9 @@ public class DocumentAnalyzer {
             break;
           }
         }
-        if (orphaned) continue;
+        if (orphaned) {
+          continue;
+        }
 
         Diagnostic d = toDiagnostic(error);
         diagnostics.add(d);
@@ -172,21 +167,33 @@ public class DocumentAnalyzer {
                     d.getRange().getStart().getCharacter(),
                     d.getRange().getEnd().getLine(),
                     d.getRange().getEnd().getCharacter(),
-                    error.getMessage()));
+                    d.getMessage().getLeft()));
       }
 
     } catch (Exception e) {
       // Catch-all — return empty analysis with a single internal-error diagnostic.
-      LOG.fine(() -> "[OCL-LS] Unexpected analysis error: " + e.getMessage());
-      diagnostics.add(
-          new Diagnostic(
-              new Range(new Position(0, 0), new Position(0, 1)),
-              "Internal language server error: " + e.getMessage(),
-              DiagnosticSeverity.Error,
-              LANGUAGE_ID));
+      LOG.log(Level.WARNING, "[OCL-LS] Unexpected analysis error", e);
+      diagnostics.add(internalError("analysis", e));
     }
 
     return new DocumentAnalysis(tree, nodeTypes, diagnostics);
+  }
+
+  /**
+   * Builds the diagnostic for an analysis step that crashed, placed at the start of the document.
+   *
+   * @param step human-readable name of the step that failed
+   * @param e the exception it threw
+   */
+  private static Diagnostic internalError(String step, Exception e) {
+    return new Diagnostic(
+        new Range(new Position(0, 0), new Position(0, 1)),
+        "Internal language server error during "
+            + step
+            + " (diagnostics may be incomplete): "
+            + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()),
+        DiagnosticSeverity.Error,
+        LANGUAGE_ID);
   }
 
   // ---------------------------------------------------------------------------
@@ -259,63 +266,98 @@ public class DocumentAnalyzer {
   }
 
   /**
-   * Returns line ranges (0-based, inclusive) of {@code invCS} nodes whose type-checker diagnostics
-   * should be suppressed. Two cases are covered:
+   * Returns line ranges (0-based, inclusive) of {@code invCS} nodes that are almost certainly
+   * mis-parented due to ANTLR error recovery consuming tokens from the next context block.
    *
-   * <ol>
-   *   <li><b>Orphaned</b> — the {@code invCS} starts <em>after</em> a syntax error inside the same
-   *       {@code classifierContextCS}. ANTLR error recovery absorbed tokens from the next context
-   *       block, so the invariant does not legitimately belong here.
-   *   <li><b>Corrupted</b> — the {@code invCS} <em>contains</em> a syntax error within its own
-   *       line range. Error recovery produces a garbled parse tree whose inferred types are
-   *       meaningless; follow-on type errors (e.g. "Invariant must be Boolean") on top of the
-   *       already-reported syntax error are pure noise.
-   * </ol>
+   * <p>Heuristic: if a syntax error falls inside a {@code classifierContextCS}'s token range, any
+   * {@code invCS} child whose start line is <em>after</em> that syntax error is considered orphaned
+   * — it was absorbed by error recovery, not legitimately part of this context.
    */
   private static List<int[]> findOrphanedInvRanges(
-      OCLParser.ContextDeclCSContext tree, List<Diagnostic> syntaxDiags) {
+      MultiModelOCLParser.ContextDeclCSContext tree, List<Diagnostic> syntaxDiags) {
 
-    List<int[]> suppressed = new ArrayList<>();
-    if (tree == null || syntaxDiags.isEmpty()) return suppressed;
+    List<int[]> orphaned = new ArrayList<>();
+    if (tree == null || syntaxDiags.isEmpty()) {
+      return orphaned;
+    }
 
-    for (OCLParser.ClassifierContextCSContext ctx : tree.classifierContextCS()) {
-      if (ctx.getStart() == null) continue;
-      int ctxStart = ctx.getStart().getLine() - 1; // 0-based
-      int ctxStop = ctx.getStop() != null ? ctx.getStop().getLine() - 1 : Integer.MAX_VALUE;
-
-      // First syntax-error line that falls strictly inside this context block.
-      int firstErrLine = Integer.MAX_VALUE;
-      for (Diagnostic d : syntaxDiags) {
-        int l = d.getRange().getStart().getLine(); // already 0-based
-        if (l > ctxStart && l <= ctxStop && l < firstErrLine) {
-          firstErrLine = l;
-        }
-      }
-
-      if (firstErrLine == Integer.MAX_VALUE) continue;
-
-      for (OCLParser.InvCSContext inv : ctx.invCS()) {
-        if (inv.getStart() == null) continue;
-        int invStart = inv.getStart().getLine() - 1; // 0-based
-        int invStop = inv.getStop() != null ? inv.getStop().getLine() - 1 : invStart;
-
-        // Case 1 (orphaned): invCS starts after the first syntax error in this context.
-        if (invStart > firstErrLine) {
-          suppressed.add(new int[] {invStart, invStop});
-          continue;
-        }
-
-        // Case 2 (corrupted): invCS contains a syntax error within its own line range.
-        for (Diagnostic d : syntaxDiags) {
-          int l = d.getRange().getStart().getLine(); // already 0-based
-          if (l >= invStart && l <= invStop) {
-            suppressed.add(new int[] {invStart, invStop});
-            break;
-          }
-        }
+    for (MultiModelOCLParser.ClassifierContextCSContext ctx : tree.classifierContextCS()) {
+      if (ctx.getStart() != null) {
+        collectOrphanedInvRanges(ctx, syntaxDiags, orphaned);
       }
     }
-    return suppressed;
+    return orphaned;
+  }
+
+  /** Finds orphaned {@code invCS} ranges within a single {@code classifierContextCS} block. */
+  private static void collectOrphanedInvRanges(
+      MultiModelOCLParser.ClassifierContextCSContext ctx,
+      List<Diagnostic> syntaxDiags,
+      List<int[]> orphaned) {
+    int ctxStart = ctx.getStart().getLine() - 1; // 0-based
+    int ctxStop = ctx.getStop() != null ? ctx.getStop().getLine() - 1 : Integer.MAX_VALUE;
+
+    // First syntax-error line that falls strictly inside this context block.
+    int firstErrLine = Integer.MAX_VALUE;
+    for (Diagnostic d : syntaxDiags) {
+      int l = d.getRange().getStart().getLine(); // already 0-based
+      if (l > ctxStart && l <= ctxStop && l < firstErrLine) {
+        firstErrLine = l;
+      }
+    }
+
+    if (firstErrLine == Integer.MAX_VALUE) {
+      return;
+    }
+
+    for (MultiModelOCLParser.InvCSContext inv : ctx.invCS()) {
+      if (inv.getStart() != null) {
+        addIfOrphaned(inv, firstErrLine, syntaxDiags, orphaned);
+      }
+    }
+  }
+
+  /**
+   * Adds {@code inv}'s line range to {@code orphaned} if it starts after {@code firstErrLine} (Case
+   * 1) or directly contains a syntax error (Case 2 — its type-checker diagnostics would be
+   * unreliable cascade errors, so they are suppressed too).
+   */
+  private static void addIfOrphaned(
+      MultiModelOCLParser.InvCSContext inv,
+      int firstErrLine,
+      List<Diagnostic> syntaxDiags,
+      List<int[]> orphaned) {
+    int invStart = inv.getStart().getLine() - 1; // 0-based
+    int invStop = inv.getStop() != null ? inv.getStop().getLine() - 1 : invStart;
+
+    if (invStart > firstErrLine) {
+      orphaned.add(new int[] {invStart, invStop});
+      return;
+    }
+
+    boolean invHasSyntaxError = false;
+    for (Diagnostic d : syntaxDiags) {
+      int l = d.getRange().getStart().getLine(); // already 0-based
+      if (l >= invStart && l <= invStop) {
+        invHasSyntaxError = true;
+        break;
+      }
+    }
+    if (invHasSyntaxError) {
+      orphaned.add(new int[] {invStart, invStop});
+    }
+  }
+
+  /** A syntax error reported by the analyzer itself, spanning its token. */
+  private static Diagnostic toDiagnostic(SyntaxError error) {
+    int line = Math.max(0, error.line() - 1);
+    int start = Math.max(0, error.column());
+    int end = start + Math.max(1, error.offendingToken().getText().length());
+    return new Diagnostic(
+        new Range(new Position(line, start), new Position(line, end)),
+        error.message(),
+        DiagnosticSeverity.Error,
+        LANGUAGE_ID);
   }
 
   private static Diagnostic toDiagnostic(CompileError error) {

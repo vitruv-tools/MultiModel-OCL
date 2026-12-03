@@ -1,17 +1,23 @@
 {
   "name": "multimodelocl",
-  "displayName": "multimodelocl",
-  "description": "OCL constraint evaluation for Multi-Model Scenarios",
+  "displayName": "MultiModelOCL",
+  "description": "OCL constraint evaluation for multi-model scenarios",
   "version": "0.0.1",
   "publisher": "multimodelocl",
   "icon": "images/icon.png",
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.91.0"
   },
   "categories": [
     "Programming Languages"
   ],
   "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "MultiModelOCL runs Java processes that load models and metamodels from the workspace."
+    }
+  },
   "main": "./out/extension.js",
   "contributes": {
     "languages": [
@@ -35,6 +41,29 @@
         "path": "./syntaxes/multimodelocl.tmLanguage.json"
       }
     ],
+    "semanticTokenTypes": [
+      {
+        "id": "metaLevel",
+        "description": "Linguistic navigation on the Ecore meta-level: introspect() … element() and the shorthand #…#"
+      }
+    ],
+    "semanticTokenModifiers": [
+      {
+        "id": "frame",
+        "description": "The two '#' that frame a shorthand x.#…# for linguistic navigation"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "multimodelocl",
+        "scopes": {
+          "metaLevel": [
+            "meta.level.multimodelocl",
+            "entity.name.function.preprocessor"
+          ]
+        }
+      }
+    ],
     "themes": [
       {
         "label": "MultiModelOCL Dark",
@@ -46,7 +75,7 @@
       "test": [
         {
           "id": "multimodeloclTestExplorer",
-          "name": "multimodelocl Constraints"
+          "name": "MultiModelOCL Constraints"
         }
       ]
     },
@@ -74,12 +103,12 @@
     "commands": [
       {
         "command": "multimodelocl.runConstraint",
-        "title": "Run multimodelocl Constraint",
+        "title": "Run MultiModelOCL Constraint",
         "icon": "$(play)"
       },
       {
         "command": "multimodelocl.runAllConstraints",
-        "title": "Run All multimodelocl Constraints",
+        "title": "Run All MultiModelOCL Constraints",
         "icon": "$(play-circle)"
       },
       {
@@ -89,22 +118,97 @@
       },
       {
         "command": "multimodelocl.checkDocument",
-        "title": "Check multimodelocl Document",
+        "title": "Check MultiModelOCL Document",
         "icon": "$(check)"
       }
     ],
     "configuration": {
-      "title": "multimodelocl",
+      "title": "MultiModelOCL",
       "properties": {
         "multimodelocl.compilerPath": {
           "type": "string",
           "default": "",
-          "description": "Path to multimodelocl.jar (leave empty for auto-detection)"
+          "scope": "machine",
+          "description": "Path to multimodelocl.jar (leave empty for auto-detection). Only read from user settings, never from workspace settings, because the jar is executed."
         },
         "multimodelocl.languageServerPath": {
           "type": "string",
           "default": "",
-          "description": "Path to language-server.jar (leave empty for auto-detection from lib/)"
+          "scope": "machine",
+          "description": "Path to language-server.jar (leave empty for auto-detection from lib/). Only read from user settings, never from workspace settings, because the jar is executed."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[multimodelocl]": {
+        "editor.semanticHighlighting.enabled": true
+      },
+      "editor.semanticTokenColorCustomizations": {
+        "rules": {
+          "metaLevel": {
+            "foreground": "#D2691E",
+            "italic": true
+          },
+          "metaLevel.frame": {
+            "foreground": "#E8894A",
+            "italic": false
+          }
+        },
+        "[MultiModelOCL Dark]": {
+          "rules": {
+            "metaLevel": {
+              "foreground": "#fab387",
+              "italic": true
+            },
+            "metaLevel.frame": {
+              "foreground": "#fdd0ad",
+              "italic": false
+            }
+          }
+        }
+      },
+      "editor.tokenColorCustomizations": {
+        "textMateRules": [
+          {
+            "name": "MultiModelOCL meta-level (before the language server's semantic tokens arrive)",
+            "scope": [
+              "support.function.meta.multimodelocl",
+              "meta.level.multimodelocl"
+            ],
+            "settings": {
+              "foreground": "#D2691E",
+              "fontStyle": "italic"
+            }
+          },
+          {
+            "name": "MultiModelOCL frame '#' of the shorthand x.#…#",
+            "scope": "keyword.operator.meta.multimodelocl",
+            "settings": {
+              "foreground": "#E8894A",
+              "fontStyle": ""
+            }
+          }
+        ],
+        "[MultiModelOCL Dark]": {
+          "textMateRules": [
+            {
+              "scope": [
+                "support.function.meta.multimodelocl",
+                "meta.level.multimodelocl"
+              ],
+              "settings": {
+                "foreground": "#fab387",
+                "fontStyle": "italic"
+              }
+            },
+            {
+              "scope": "keyword.operator.meta.multimodelocl",
+              "settings": {
+                "foreground": "#fdd0ad",
+                "fontStyle": ""
+              }
+            }
+          ]
         }
       }
     }
@@ -113,15 +217,16 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "package": "vsce package"
+    "package": "vsce package",
+    "test": "tsc -p tsconfig.test.json && cd target/test-js && node --test"
   },
   "dependencies": {
-    "vscode-languageclient": "^8.1.0"
+    "vscode-languageclient": "^11.0.0"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
-    "@types/vscode": "^1.85.0",
-    "@vscode/vsce": "^2.22.0",
+    "@types/node": "^26.6.6",
+    "@types/vscode": "~1.91.0",
+    "@vscode/vsce": "^4.1.1",
     "typescript": "^5.3.0"
   }
 }

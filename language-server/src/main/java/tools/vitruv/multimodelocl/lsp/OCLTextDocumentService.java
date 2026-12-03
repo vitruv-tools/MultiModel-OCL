@@ -1,10 +1,13 @@
-/*******************************************************************************.
- * Copyright (c) 2026 Max Oesterle.
+/* ******************************************************************************
+ * Copyright (c) 2026 Max Oesterle
+ *
  * This program and the accompanying materials are made available under the
  * terms of the Eclipse Public License 2.0 which is available at
  * https://www.eclipse.org/legal/epl-2.0/
+ *
  * SPDX-License-Identifier: EPL-2.0
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.lsp;
 
 import java.util.ArrayList;
@@ -16,6 +19,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import org.eclipse.lsp4j.CodeAction;
 import org.eclipse.lsp4j.CodeActionKind;
 import org.eclipse.lsp4j.CodeActionParams;
@@ -25,6 +31,7 @@ import org.eclipse.lsp4j.CompletionList;
 import org.eclipse.lsp4j.CompletionParams;
 import org.eclipse.lsp4j.DefinitionParams;
 import org.eclipse.lsp4j.Diagnostic;
+import org.eclipse.lsp4j.DiagnosticSeverity;
 import org.eclipse.lsp4j.DidChangeTextDocumentParams;
 import org.eclipse.lsp4j.DidCloseTextDocumentParams;
 import org.eclipse.lsp4j.DidOpenTextDocumentParams;
@@ -37,16 +44,21 @@ import org.eclipse.lsp4j.InlayHint;
 import org.eclipse.lsp4j.InlayHintParams;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.LocationLink;
+import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.PublishDiagnosticsParams;
+import org.eclipse.lsp4j.Range;
+import org.eclipse.lsp4j.SemanticTokens;
+import org.eclipse.lsp4j.SemanticTokensParams;
 import org.eclipse.lsp4j.SignatureHelp;
 import org.eclipse.lsp4j.SignatureHelpParams;
 import org.eclipse.lsp4j.SymbolInformation;
+import org.eclipse.lsp4j.TextDocumentIdentifier;
 import org.eclipse.lsp4j.TextEdit;
 import org.eclipse.lsp4j.WorkspaceEdit;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
 import org.eclipse.lsp4j.services.LanguageClient;
 import org.eclipse.lsp4j.services.TextDocumentService;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
+import tools.vitruv.multimodelocl.adapter.emf.MetamodelWrapper;
 
 /**
  * Handles all {@code textDocument/*} requests from VS Code.
@@ -57,9 +69,15 @@ import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
  */
 public class OCLTextDocumentService implements TextDocumentService {
 
+  private static final Logger LOG = Logger.getLogger(OCLTextDocumentService.class.getName());
+
   private static final long DEBOUNCE_MS = 200;
 
   private LanguageClient client;
+
+  /** Whether the client supports {@code workspace/semanticTokens/refresh}. */
+  private volatile boolean semanticTokensRefresh;
+
   private final DocumentAnalyzer analyzer;
   private final CompletionProvider completionProvider;
   private final HoverProvider hoverProvider;
@@ -74,7 +92,23 @@ public class OCLTextDocumentService implements TextDocumentService {
   /** Latest analysis result per URI — updated after each debounce cycle. */
   private final Map<String, DocumentAnalysis> analyses = new ConcurrentHashMap<>();
 
-  /** Pending debounce futures per URI — cancelled when a new edit arrives. */
+  /**
+   * Guards publishing against {@link #didClose}: a finished analysis is only stored and published
+   * if its document is still open with the analyzed text.
+   */
+  private final Object lifecycleLock = new Object();
+
+  /**
+   * Serializes all access to the shared {@link MetamodelWrapper}: analyses run on the debounce
+   * thread, completions and metamodel hot-reloads on the lsp4j thread, and the wrapper's EMF
+   * resource set and registries are not thread-safe. Hover is included because it reads EClasses
+   * whose supertype and feature lists may resolve proxies through the resource set. Never held
+   * together with {@link #lifecycleLock}. Since lsp4j handles requests one after another, a long
+   * analysis delays completion and hover until it finishes.
+   */
+  private final Object metamodelLock = new Object();
+
+  /** Pending debounce futures per URI — cancelled when a new edit arrives or the file closes. */
   private final Map<String, ScheduledFuture<?>> pending = new ConcurrentHashMap<>();
 
   private final ScheduledExecutorService debouncer =
@@ -86,8 +120,10 @@ public class OCLTextDocumentService implements TextDocumentService {
           });
 
   /**
-   * Initializes the text document service with the given {@link DocumentAnalyzer} and {@link
-   * MetamodelWrapper}.
+   * Creates the text document service, wiring up its language feature providers.
+   *
+   * @param analyzer analyzer used to produce document analyses on each debounced edit
+   * @param wrapper metamodel and instance access used by the completion provider
    */
   public OCLTextDocumentService(DocumentAnalyzer analyzer, MetamodelWrapper wrapper) {
     this.analyzer = analyzer;
@@ -99,10 +135,6 @@ public class OCLTextDocumentService implements TextDocumentService {
     this.inlayHintProvider = new InlayHintProvider();
   }
 
-  /**
-   * Sets the {@link LanguageClient} for this service, allowing it to send diagnostics and other
-   * messages.
-   */
   public void setClient(LanguageClient client) {
     this.client = client;
   }
@@ -133,11 +165,17 @@ public class OCLTextDocumentService implements TextDocumentService {
   @Override
   public void didClose(DidCloseTextDocumentParams params) {
     String uri = params.getTextDocument().getUri();
-    documents.remove(uri);
-    analyses.remove(uri);
-    // Clear diagnostics for the closed file.
-    if (client != null) {
-      client.publishDiagnostics(new PublishDiagnosticsParams(uri, List.of()));
+    synchronized (lifecycleLock) {
+      documents.remove(uri);
+      ScheduledFuture<?> scheduled = pending.remove(uri);
+      if (scheduled != null) {
+        scheduled.cancel(false);
+      }
+      analyses.remove(uri);
+      // Clear diagnostics for the closed file.
+      if (client != null) {
+        client.publishDiagnostics(new PublishDiagnosticsParams(uri, List.of()));
+      }
     }
   }
 
@@ -158,7 +196,8 @@ public class OCLTextDocumentService implements TextDocumentService {
     DocumentAnalysis analysis = analyses.get(uri);
 
     List<CompletionItem> items =
-        completionProvider.getCompletions(text, params.getPosition(), analysis);
+        withMetamodelLock(
+            () -> completionProvider.getCompletions(text, params.getPosition(), analysis));
     return CompletableFuture.completedFuture(Either.forLeft(items));
   }
 
@@ -173,7 +212,7 @@ public class OCLTextDocumentService implements TextDocumentService {
     if (analysis == null) {
       return CompletableFuture.completedFuture(null);
     }
-    Hover hover = hoverProvider.getHover(params.getPosition(), analysis);
+    Hover hover = withMetamodelLock(() -> hoverProvider.getHover(params.getPosition(), analysis));
     return CompletableFuture.completedFuture(hover);
   }
 
@@ -222,6 +261,23 @@ public class OCLTextDocumentService implements TextDocumentService {
   // Inlay hints
   // ---------------------------------------------------------------------------
 
+  /**
+   * Whether the client supports {@code workspace/semanticTokens/refresh}; then every finished
+   * analysis asks it to re-request the semantic tokens, which depend on the analysis.
+   *
+   * @param supported whether the client announced refresh support
+   */
+  void setSemanticTokensRefresh(boolean supported) {
+    this.semanticTokensRefresh = supported;
+  }
+
+  /** The meta-level tokens of the document's last analysis, see {@link MetaLevelTokens}. */
+  @Override
+  public CompletableFuture<SemanticTokens> semanticTokensFull(SemanticTokensParams params) {
+    DocumentAnalysis analysis = analyses.get(params.getTextDocument().getUri());
+    return CompletableFuture.completedFuture(MetaLevelTokens.of(analysis));
+  }
+
   @Override
   public CompletableFuture<List<InlayHint>> inlayHint(InlayHintParams params) {
     String uri = params.getTextDocument().getUri();
@@ -234,12 +290,6 @@ public class OCLTextDocumentService implements TextDocumentService {
   // Debounced analysis
   // ---------------------------------------------------------------------------
 
-  /**
-   * Schedules an analysis for the given document URI and text.
-   *
-   * @param uri the URI of the document to analyze
-   * @param text the text of the document to analyze
-   */
   private void scheduleAnalysis(String uri, String text) {
     ScheduledFuture<?> existing = pending.get(uri);
     if (existing != null) {
@@ -253,14 +303,63 @@ public class OCLTextDocumentService implements TextDocumentService {
 
   private void runAnalysis(String uri, String text) {
     try {
-      DocumentAnalysis analysis = analyzer.analyze(text);
-      analyses.put(uri, analysis);
-
-      if (client != null) {
-        client.publishDiagnostics(new PublishDiagnosticsParams(uri, analysis.getDiagnostics()));
+      DocumentAnalysis analysis = withMetamodelLock(() -> analyzer.analyze(text));
+      synchronized (lifecycleLock) {
+        // Identity check on purpose: `text` is the exact instance stored by didOpen/didChange.
+        // A closed document or a newer edit makes this result stale, so it is dropped.
+        if (documents.get(uri) != text) {
+          return;
+        }
+        analyses.put(uri, analysis);
+        if (client != null) {
+          client.publishDiagnostics(new PublishDiagnosticsParams(uri, analysis.getDiagnostics()));
+          if (semanticTokensRefresh) {
+            client.refreshSemanticTokens();
+          }
+        }
       }
+    } catch (StackOverflowError e) {
+      LOG.log(Level.WARNING, "[OCL-LS] Document too deeply nested to analyze: " + uri);
+      publishAnalysisFailure(
+          uri,
+          text,
+          "Expression is nested too deeply to be analyzed; split it into smaller parts.");
     } catch (Exception e) {
-      System.err.println("[OCL-LS] Analysis failed for " + uri + ": " + e.getMessage());
+      LOG.log(Level.WARNING, "[OCL-LS] Analysis failed for " + uri, e);
+    }
+  }
+
+  /**
+   * Replaces the diagnostics of {@code uri} with a single error at the start of the document, for
+   * an analysis that could not complete. Skipped if the document was closed or edited meanwhile.
+   */
+  private void publishAnalysisFailure(String uri, String text, String message) {
+    synchronized (lifecycleLock) {
+      if (documents.get(uri) != text) {
+        return;
+      }
+      analyses.remove(uri);
+      if (client != null) {
+        Diagnostic diagnostic =
+            new Diagnostic(
+                new Range(new Position(0, 0), new Position(0, 0)),
+                message,
+                DiagnosticSeverity.Error,
+                "multimodelocl");
+        client.publishDiagnostics(new PublishDiagnosticsParams(uri, List.of(diagnostic)));
+      }
+    }
+  }
+
+  /**
+   * Runs {@code action} while holding the lock that guards the shared metamodel wrapper.
+   *
+   * @param action work that reads or changes loaded metamodels
+   * @return the action's result
+   */
+  <T> T withMetamodelLock(Supplier<T> action) {
+    synchronized (metamodelLock) {
+      return action.get();
     }
   }
 
@@ -332,6 +431,17 @@ public class OCLTextDocumentService implements TextDocumentService {
   }
 
   /**
+   * The constraint units of an open document, for the request {@value ConstraintUnits#METHOD}.
+   *
+   * @return the units in document order; empty if the document is not open
+   */
+  public CompletableFuture<List<ConstraintUnits.Unit>> constraintUnits(
+      TextDocumentIdentifier document) {
+    String text = documents.get(document.getUri());
+    return CompletableFuture.completedFuture(text == null ? List.of() : ConstraintUnits.of(text));
+  }
+
+  /**
    * Re-schedules analysis for every currently-open document.
    *
    * <p>Called after a metamodel hot-reload so that all open {@code .ocl} files pick up the new type
@@ -341,10 +451,7 @@ public class OCLTextDocumentService implements TextDocumentService {
     documents.forEach(this::scheduleAnalysis);
   }
 
-  /**
-   * Shuts down the debouncer executor service. Should be called when the language server is stopped
-   * to ensure a clean shutdown.
-   */
+  /** Stops the debounce executor, cancelling any pending analysis tasks. */
   public void shutdown() {
     debouncer.shutdownNow();
   }

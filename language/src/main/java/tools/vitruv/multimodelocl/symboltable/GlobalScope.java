@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,23 +10,20 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.symboltable;
 
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Global scope implementation for the OCL symbol table.
+ * Global scope implementation for the MultiModelOCL symbol table.
  *
  * <p>The global scope serves as the root of the symbol table hierarchy and contains:
  *
  * <ul>
  *   <li><b>Built-in types:</b> Primitive types (Integer, Real, String, Boolean) and collection
  *       types (Collection, Set, Bag, Sequence) defined during symbol table initialization
- *   <li><b>Standard library operations:</b> Built-in operations like arithmetic operators (+, -, *,
- *       /), collection operations (size, isEmpty, first, last, at), string operations (concat,
- *       substring, toUpper, toLower), and iterator operations (select, reject, collect, forAll,
- *       exists)
  *   <li><b>Global variables:</b> Optional global variable definitions (currently unused but
  *       supported for future extensions)
  * </ul>
@@ -51,9 +48,6 @@ public class GlobalScope implements Scope {
   /** Built-in types: Integer, Real, String, Boolean, Collection, Set, Bag, Sequence. */
   private final Map<String, TypeSymbol> types = new HashMap<>();
 
-  /** Standard library operations: arithmetic, comparison, collection, string, and iterators. */
-  private final Map<String, OperationSymbol> operations = new HashMap<>();
-
   /**
    * Defines a variable in the global scope.
    *
@@ -70,25 +64,13 @@ public class GlobalScope implements Scope {
   /**
    * Defines a type in the global scope.
    *
-   * <p>Used during symbol table initialization to register built-in OCL types.
+   * <p>Used during symbol table initialization to register built-in MultiModelOCL types.
    *
    * @param symbol the type symbol to define
    */
   @Override
   public void defineType(TypeSymbol symbol) {
     types.put(symbol.getName(), symbol);
-  }
-
-  /**
-   * Defines an operation in the global scope.
-   *
-   * <p>Used during symbol table initialization to register standard library operations.
-   *
-   * @param symbol the operation symbol to define
-   */
-  @Override
-  public void defineOperation(OperationSymbol symbol) {
-    operations.put(symbol.getName(), symbol);
   }
 
   /**
@@ -111,17 +93,6 @@ public class GlobalScope implements Scope {
   @Override
   public TypeSymbol resolveType(String name) {
     return types.get(name);
-  }
-
-  /**
-   * Resolves an operation name in the global scope.
-   *
-   * @param name the operation name to resolve (e.g., "+", "size", "select")
-   * @return the operation symbol, or {@code null} if not found
-   */
-  @Override
-  public OperationSymbol resolveOperation(String name) {
-    return operations.get(name);
   }
 
   /**

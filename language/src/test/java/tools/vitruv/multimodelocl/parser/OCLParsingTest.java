@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,22 +10,25 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.parser;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
-import org.antlr.v4.runtime.*;
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import tools.vitruv.multimodelocl.OCLLexer;
-import tools.vitruv.multimodelocl.OCLParser;
+import tools.vitruv.multimodelocl.MultiModelOCLFileParsingTest;
+import tools.vitruv.multimodelocl.MultiModelOCLLexer;
+import tools.vitruv.multimodelocl.MultiModelOCLParser;
 
 /**
- * Comprehensive test suite for parsing various MultiModelOCLInterface constraint patterns and
- * expressions.
+ * Comprehensive test suite for parsing various MultiModelOCL constraint patterns and expressions.
  *
  * <p>This test class validates the ANTLR parser's ability to correctly parse different OCL
  * constraint syntaxes, from simple context declarations to complex expressions involving qualified
@@ -43,7 +46,7 @@ import tools.vitruv.multimodelocl.OCLParser;
  *
  * <h2>OCL Context Declaration Syntax</h2>
  *
- * The tests validate parsing of context declarations following OCL standard syntax:
+ * <p>The tests validate parsing of context declarations following OCL standard syntax:
  *
  * <pre>{@code
  * // Simple context
@@ -61,7 +64,7 @@ import tools.vitruv.multimodelocl.OCLParser;
  *
  * <h2>Expression Types Tested</h2>
  *
- * Tests cover various OCL expression patterns:
+ * <p>Tests cover various OCL expression patterns:
  *
  * <ul>
  *   <li><b>Simple comparisons:</b> {@code self.age > 0}
@@ -72,7 +75,7 @@ import tools.vitruv.multimodelocl.OCLParser;
  *
  * <h2>Testing Approach</h2>
  *
- * This class uses multiple testing strategies:
+ * <p>This class uses multiple testing strategies:
  *
  * <ol>
  *   <li><b>Individual tests:</b> {@link Test} for specific parsing scenarios with detailed
@@ -84,15 +87,15 @@ import tools.vitruv.multimodelocl.OCLParser;
  *
  * <h2>Parse Tree Inspection</h2>
  *
- * All tests output the generated parse tree structure using {@link
- * OCLParserTestUtils#treeToString}, enabling:
+ * <p>All tests output the generated parse tree structure using {@link
+ * MultiModelOCLParserTestUtils#treeToString}, enabling:
  *
  * @see OCLLexer ANTLR-generated lexer for tokenization
- * @see OCLParser ANTLR-generated parser for parse tree construction
- * @see OCLParserTestUtils Utility methods for parsing and tree formatting
- * @see MultiModelOCLInterfaceFileParsingTest File-based parsing tests
+ * @see MultiModelOCLParser ANTLR-generated parser for parse tree construction
+ * @see MultiModelOCLParserTestUtils Utility methods for parsing and tree formatting
+ * @see MultiModelOCLFileParsingTest File-based parsing tests
  */
-public class OCLParsingTest {
+class OCLParsingTest {
 
   /**
    * Tests parsing a simple context declaration with unqualified class name.
@@ -105,11 +108,11 @@ public class OCLParsingTest {
    */
   @Test
   @DisplayName("Should parse simple context declaration")
-  public void testSimpleContext() {
+  void testSimpleContext() {
     String input = "context Person inv: self.age > 0";
-    OCLLexer lexer = new OCLLexer(CharStreams.fromString(input));
+    MultiModelOCLLexer lexer = new MultiModelOCLLexer(CharStreams.fromString(input));
     CommonTokenStream tokens = new CommonTokenStream(lexer);
-    OCLParser parser = new OCLParser(tokens);
+    MultiModelOCLParser parser = new MultiModelOCLParser(tokens);
 
     ParseTree tree = parser.contextDeclCS();
 
@@ -129,14 +132,67 @@ public class OCLParsingTest {
    */
   @Test
   @DisplayName("Should parse context with qualified class name")
-  public void testQualifiedContext() {
+  void testQualifiedContext() {
     String input = "context University::Student inv: self.age > 18";
-    OCLLexer lexer = new OCLLexer(CharStreams.fromString(input));
+    MultiModelOCLLexer lexer = new MultiModelOCLLexer(CharStreams.fromString(input));
     CommonTokenStream tokens = new CommonTokenStream(lexer);
-    OCLParser parser = new OCLParser(tokens);
+    MultiModelOCLParser parser = new MultiModelOCLParser(tokens);
 
     ParseTree tree = parser.contextDeclCS();
 
+    assertNotNull(tree);
+  }
+
+  @Test
+  @DisplayName("Should parse @severity annotation")
+  void testSeverityAnnotation() {
+    String input = "context Pkg::Foo inv Bar:\n    @severity CRITICAL\n    self.x > 0";
+    MultiModelOCLLexer lexer = new MultiModelOCLLexer(CharStreams.fromString(input));
+    CommonTokenStream tokens = new CommonTokenStream(lexer);
+    MultiModelOCLParser parser = new MultiModelOCLParser(tokens);
+
+    ParseTree tree = parser.contextDeclCS();
+
+    assertEquals(0, parser.getNumberOfSyntaxErrors(), "Expected no syntax errors");
+    assertNotNull(tree);
+  }
+
+  @Test
+  @DisplayName("Should parse @message annotation")
+  void testMessageAnnotation() {
+    String input =
+        """
+        context Pkg::Foo inv Bar:
+            @message "Foo {self.name} violated"
+            self.x > 0\
+        """;
+    MultiModelOCLLexer lexer = new MultiModelOCLLexer(CharStreams.fromString(input));
+    CommonTokenStream tokens = new CommonTokenStream(lexer);
+    MultiModelOCLParser parser = new MultiModelOCLParser(tokens);
+
+    ParseTree tree = parser.contextDeclCS();
+
+    assertEquals(0, parser.getNumberOfSyntaxErrors(), "Expected no syntax errors");
+    assertNotNull(tree);
+  }
+
+  @Test
+  @DisplayName("Should parse both @severity and @message annotations")
+  void testBothAnnotations() {
+    String input =
+        """
+        context Pkg::Foo inv Bar:
+            @severity WARNING
+            @message "Object {self.name} failed"
+            self.x > 0\
+        """;
+    MultiModelOCLLexer lexer = new MultiModelOCLLexer(CharStreams.fromString(input));
+    CommonTokenStream tokens = new CommonTokenStream(lexer);
+    MultiModelOCLParser parser = new MultiModelOCLParser(tokens);
+
+    ParseTree tree = parser.contextDeclCS();
+
+    assertEquals(0, parser.getNumberOfSyntaxErrors(), "Expected no syntax errors");
     assertNotNull(tree);
   }
 }

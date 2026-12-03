@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -17,11 +17,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
-import org.junit.jupiter.api.BeforeAll;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
-import tools.vitruv.multimodelocl.pipeline.ConstraintResult;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
-import tools.vitruv.multimodelocl.pipeline.MultiModelOCLInterface;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import tools.vitruv.multimodelocl.TestModels;
+import tools.vitruv.multimodelocl.api.MultiModelOclEngine;
+import tools.vitruv.multimodelocl.result.ConstraintResult;
 
 /**
  * Tests for brake system cross-metamodel constraints using brakesystem and cad metamodels.
@@ -32,7 +34,7 @@ import tools.vitruv.multimodelocl.pipeline.MultiModelOCLInterface;
  * <p>Also tests all CAD shape non-intersection constraints across different shape type pairs
  * (Sphere, Cylinder, Cone, Tube, Box, Prism, Pyramid), as well as basic shape validity constraints.
  */
-public class BrakeSystemConstraintTest {
+class BrakeSystemConstraintTest {
 
   private static final Path BRAKESYSTEM_ECORE =
       Path.of("src/test/resources/test-metamodels/brakesystem.ecore");
@@ -41,53 +43,39 @@ public class BrakeSystemConstraintTest {
   private static final Path BRAKESYSTEM_INSTANCE = Path.of("brakesystem.brakesystem");
   private static final Path CAD_INSTANCE = Path.of("brake_disc_and_caliper_plate.cad");
 
-  /** Registers the test model base path before all tests run. */
-  @BeforeAll
-  public static void setupPaths() {
-    MetamodelWrapper.TEST_MODELS_PATH = Path.of("src/test/resources/test-models");
-  }
-
   // ---------------------------------------------------------------------------
-  // Cross-metamodel brake system constraints
+  // Helpers
   // ---------------------------------------------------------------------------
 
-  /**
-   * Tests that Coordinate parameters in the caliper namespace can be filtered and cast. Verifies
-   * oclIsTypeOf + oclAsType pipeline with real inheritance (Coordinate extends Parameter). The
-   * caliper has Coordinates with x=165 and x=175, disk diameter=330 (radius=165). x=175 > 165 →
-   * constraint should NOT be satisfied.
-   */
-  @Test
-  public void testCaliperCoordinatesWithinDiskRadius() throws Exception {
-    String constraint =
-        """
-        context brakesystem::BrakeDisk inv coordinatesWithinRadius:
-          let cadCaliper = cad::Namespace.allInstances()
-            .select(b | b.id == brakesystem::BrakeCaliper.allInstances().first().id) in
-          cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate))
-            .forAll(p | p.oclAsType(cad::Coordinate).x <= self.diameterInMM / 2)
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
+  private static ConstraintResult eval(String c) {
+    return MultiModelOclEngine.forFiles(
             new Path[] {BRAKESYSTEM_ECORE, CAD_ECORE},
-            new Path[] {BRAKESYSTEM_INSTANCE, CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertFalse(
-        result.isSatisfied(),
-        "Constraint should fail: caliper coordinate x=175 exceeds disk radius 165");
+            new Path[] {BRAKESYSTEM_INSTANCE, CAD_INSTANCE})
+        .withModelDirectory(TestModels.DIRECTORY)
+        .evaluate(c);
   }
 
-  /**
-   * Tests that all caliper Coordinate x-values are >= disk radius. The caliper has Coordinates with
-   * x=165 and x=175, disk radius=165. x=165 >= 165 and x=175 >= 165 → constraint SHOULD be
-   * satisfied.
-   */
-  @Test
-  public void testCaliperCoordinatesOutsideDiskRadius() throws Exception {
-    String constraint =
+  private static ConstraintResult evalCad(String c) {
+    return MultiModelOclEngine.forFiles(new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE})
+        .withModelDirectory(TestModels.DIRECTORY)
+        .evaluate(c);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Cross-metamodel brake system constraints: satisfied
+  // ---------------------------------------------------------------------------
+
+  @ParameterizedTest
+  @MethodSource("crossMetamodelSatisfiedConstraints")
+  void testCrossMetamodelConstraintSatisfied(String constraint) {
+    ConstraintResult r = eval(constraint);
+    assertTrue(r.isSuccess(), "Evaluation should succeed: " + r.toDetailedErrorString());
+    assertTrue(r.isSatisfied());
+  }
+
+  static Stream<String> crossMetamodelSatisfiedConstraints() {
+    return Stream.of(
+        // x=165 >= 165 and x=175 >= 165 → satisfied
         """
         context brakesystem::BrakeDisk inv:
           let cadDisk = cad::Namespace.allInstances().select(b | b.id == self.id) in
@@ -96,74 +84,51 @@ public class BrakeSystemConstraintTest {
             .select(b | b.id == brakeCaliper.id) in
           cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate))
             .forAll(p | p.oclAsType(cad::Coordinate).x >= self.diameterInMM / 2)
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {BRAKESYSTEM_ECORE, CAD_ECORE},
-            new Path[] {BRAKESYSTEM_INSTANCE, CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    // x=165 >= 165 and x=175 >= 165 → satisfied
-    assertTrue(
-        result.isSatisfied(),
-        "Constraint should pass: all caliper coordinate x-values >= disk radius 165");
-  }
-
-  /**
-   * Tests that oclIsTypeOf correctly filters only Coordinate instances from mixed Parameter list.
-   * The caliper namespace has 4 Coordinates and 1 NumericParameter.
-   */
-  @Test
-  public void testFilterCoordinatesFromMixedParameters() throws Exception {
-    String constraint =
+        """,
+        // oclIsTypeOf correctly filters only Coordinate instances
         """
         context brakesystem::BrakeDisk inv onlyCoordinates:
           let cadCaliper = cad::Namespace.allInstances()
             .select(b | b.id == brakesystem::BrakeCaliper.allInstances().first().id) in
           cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate)).size() == 4
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {BRAKESYSTEM_ECORE, CAD_ECORE},
-            new Path[] {BRAKESYSTEM_INSTANCE, CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Should find exactly 4 Coordinate parameters in caliper namespace");
-  }
-
-  /**
-   * Tests that oclIsKindOf finds all Parameter subtypes including Coordinate and NumericParameter.
-   */
-  @Test
-  public void testFilterAllParameterSubtypes() throws Exception {
-    String constraint =
+        """,
+        // oclIsKindOf finds all Parameter subtypes
         """
         context brakesystem::BrakeDisk inv allSubtypes:
           let cadCaliper = cad::Namespace.allInstances()
             .select(b | b.id == brakesystem::BrakeCaliper.allInstances().first().id) in
           cadCaliper.parameters.select(p | p.oclIsKindOf(cad::Parameter)).size() == 5
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {BRAKESYSTEM_ECORE, CAD_ECORE},
-            new Path[] {BRAKESYSTEM_INSTANCE, CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(),
-        "Should find all 5 parameters (Coordinate + NumericParameter) via oclIsKindOf");
+        """);
   }
 
-  /** Tests that oclAsType property access on x-coordinates returns a collection of size 2. */
+  // ---------------------------------------------------------------------------
+  // Cross-metamodel brake system constraints: special cases
+  // ---------------------------------------------------------------------------
+
+  /**
+   * The caliper has Coordinates with x=165 and x=175, disk diameter=330 (radius=165). x=175 > 165 →
+   * constraint should NOT be satisfied.
+   */
   @Test
-  public void testOclAsTypePropertyAccessX() throws Exception {
+  void testCaliperCoordinatesWithinDiskRadius() {
+    String constraint =
+        """
+        context brakesystem::BrakeDisk inv coordinatesWithinRadius:
+          let cadCaliper = cad::Namespace.allInstances()
+            .select(b | b.id == brakesystem::BrakeCaliper.allInstances().first().id) in
+          cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate))
+            .forAll(p | p.oclAsType(cad::Coordinate).x <= self.diameterInMM / 2)
+        """;
+    ConstraintResult r = eval(constraint);
+    assertTrue(r.isSuccess(), "Evaluation should succeed: " + r.toDetailedErrorString());
+    assertFalse(
+        r.isSatisfied(),
+        "Constraint should fail: caliper coordinate x=175 exceeds disk radius 165");
+  }
+
+  /** oclAsType property access on x-coordinates returns a collection of size 2. */
+  @Test
+  void testOclAsTypePropertyAccessX() {
     String constraint =
         """
         context brakesystem::BrakeDisk inv:
@@ -171,264 +136,103 @@ public class BrakeSystemConstraintTest {
             .parameters.select(p | p.oclIsTypeOf(cad::Coordinate))
             .collect(p | p.oclAsType(cad::Coordinate).x).size() == 2
         """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {BRAKESYSTEM_ECORE, CAD_ECORE},
-            new Path[] {BRAKESYSTEM_INSTANCE, CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
+    ConstraintResult r = eval(constraint);
+    assertTrue(r.isSuccess(), "Evaluation should succeed: " + r.toDetailedErrorString());
   }
 
-  /** Tests the original constraint using string concatenation to avoid line-length issues. */
+  /**
+   * Original constraint using string concatenation; caliper coordinate x=175 exceeds radius 165.
+   */
   @Test
-  public void testOriginalConstraintExact() throws Exception {
+  void testOriginalConstraintExact() {
     String constraint =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  let cadDisk = cad::Namespace.allInstances().select(b | b.id == self.id) in\n"
-            + "  let brakeCaliper = brakesystem::BrakeCaliper.allInstances().first() in\n"
-            + "  let cadCaliper = cad::Namespace.allInstances()"
-            + ".select(b | b.id == brakeCaliper.id) in\n"
-            + "  cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate)).forAll(p |"
-            + " p.oclAsType(cad::Coordinate).x <= self.diameterInMM / 2)";
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {BRAKESYSTEM_ECORE, CAD_ECORE},
-            new Path[] {BRAKESYSTEM_INSTANCE, CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
+        """
+               context brakesystem::BrakeDisk inv:
+                 let cadDisk = cad::Namespace.allInstances().select(b | b.id == self.id) in
+                 let brakeCaliper = brakesystem::BrakeCaliper.allInstances().first() in
+                 let cadCaliper = cad::Namespace.allInstances().select(b | b.id == brakeCaliper.id) in
+                 cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate)).forAll(p |\
+        p.oclAsType(cad::Coordinate).x <= self.diameterInMM / 2)\
+        """;
+    ConstraintResult r = eval(constraint);
+    assertTrue(r.isSuccess(), "Evaluation should succeed: " + r.toDetailedErrorString());
     assertFalse(
-        result.isSatisfied(),
+        r.isSatisfied(),
         "Constraint should fail: caliper coordinate x=175 exceeds disk radius 165");
   }
 
   // ---------------------------------------------------------------------------
-  // CAD basic validity constraints
+  // CAD shape validity + non-intersection constraints
   // ---------------------------------------------------------------------------
 
-  /** Tests that all Sphere instances have a positive radius. */
-  @Test
-  public void testSphereRadiusPositive() throws Exception {
-    String constraint =
+  @ParameterizedTest
+  @MethodSource("cadConstraints")
+  void testCadConstraintSatisfied(String constraint) {
+    ConstraintResult r = evalCad(constraint);
+    assertTrue(r.isSuccess(), "Evaluation should succeed: " + r.toDetailedErrorString());
+    assertTrue(r.isSatisfied());
+  }
+
+  static Stream<String> cadConstraints() {
+    return Stream.of(
+        // ── basic shape validity ─────────────────────────────────────────────
         """
         context cad::Sphere inv radiusPositive:
           self.radius > 0
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "All spheres should have positive radius");
-  }
-
-  /** Tests that all Cylinder instances have a positive radius. */
-  @Test
-  public void testCylinderRadiusPositive() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cylinder inv radiusPositive:
           self.radius > 0
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "All cylinders should have positive radius");
-  }
-
-  /** Tests that all Cylinder instances have distinct top and bottom center points. */
-  @Test
-  public void testCylinderDistinctEndpoints() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cylinder inv distinctEndpoints:
           self.bottomCenter.x != self.topCenter.x or
           self.bottomCenter.y != self.topCenter.y or
           self.bottomCenter.z != self.topCenter.z
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "All cylinders should have distinct top/bottom centers");
-  }
-
-  /** Tests that all Cone instances have a positive base radius. */
-  @Test
-  public void testConeBaseRadiusPositive() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cone inv baseRadiusPositive:
           self.baseRadius > 0
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "All cones should have positive base radius");
-  }
-
-  /** Tests that all Cone instances have distinct base center and apex points. */
-  @Test
-  public void testConeDistinctBaseAndApex() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cone inv distinctBaseAndApex:
           self.baseCenter.x != self.apex.x or
           self.baseCenter.y != self.apex.y or
           self.baseCenter.z != self.apex.z
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "All cones should have distinct base center and apex");
-  }
-
-  /** Tests that all Tube instances have a positive outer radius. */
-  @Test
-  public void testTubeOuterRadiusPositive() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Tube inv outerRadiusPositive:
           self.outerRadius > 0
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "All tubes should have positive outer radius");
-  }
-
-  /** Tests that all Tube instances have a non-negative inner radius. */
-  @Test
-  public void testTubeInnerRadiusNonNegative() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Tube inv innerRadiusNonNegative:
           self.innerRadius >= 0
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "All tubes should have non-negative inner radius");
-  }
-
-  /** Tests that all Tube instances have outer radius strictly larger than inner radius. */
-  @Test
-  public void testTubeOuterLargerThanInner() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Tube inv outerLargerThanInner:
           self.outerRadius > self.innerRadius
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "All tubes should have outer radius larger than inner radius");
-  }
-
-  /** Tests that all Tube instances have distinct top and bottom center points. */
-  @Test
-  public void testTubeDistinctEndpoints() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Tube inv distinctEndpoints:
           self.bottomCenter.x != self.topCenter.x or
           self.bottomCenter.y != self.topCenter.y or
           self.bottomCenter.z != self.topCenter.z
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "All tubes should have distinct top/bottom centers");
-  }
-
-  /** Tests that all Prism instances have a non-zero extrusion vector. */
-  @Test
-  public void testPrismExtrusionNonZero() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Prism inv extrusionNonZero:
           self.extrusion.x != 0 or
           self.extrusion.y != 0 or
           self.extrusion.z != 0
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "All prisms should have a non-zero extrusion vector");
-  }
-
-  /** Tests that all Prism base profiles have at least 3 vertices. */
-  @Test
-  public void testPrismBaseProfileHasEnoughVertices() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Prism inv baseProfileHasEnoughVertices:
           self.baseProfile.vertices.size() >= 3
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "All prism base profiles should have at least 3 vertices");
-  }
-
-  /** Tests that all Pyramid instances have a defined (non-null) apex. */
-  @Test
-  public void testPyramidApexDefined() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Pyramid inv apexDefined:
-          self.apex != null
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "All pyramids should have a defined apex");
-  }
-
-  // ---------------------------------------------------------------------------
-  // CAD non-intersection constraints: Sphere
-  // ---------------------------------------------------------------------------
-
-  /** Tests that spheres from different namespaces do not intersect with other spheres. */
-  @Test
-  public void testSphereNoIntersectWithSphere() throws Exception {
-    String constraint =
+          self.apex.notEmpty()
+        """,
+        // ── Sphere non-intersection ──────────────────────────────────────────
         """
         context cad::Sphere inv noIntersectWithSphere:
           let foreignShapes =
@@ -444,20 +248,7 @@ public class BrakeSystemConstraintTest {
               let rSum: Real = self.radius + o.radius in
               dx*dx + dy*dy + dz*dz >= rSum * rSum
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "Spheres in different namespaces should not intersect");
-  }
-
-  /** Tests that spheres from different namespaces do not intersect with cylinders. */
-  @Test
-  public void testSphereNoIntersectWithCylinder() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Sphere inv noIntersectWithCylinder:
           let foreignShapes =
@@ -480,21 +271,7 @@ public class BrakeSystemConstraintTest {
               let rSum: Real = self.radius + o.radius in
               dx*dx + dy*dy + dz*dz >= (rSum + halfH) * (rSum + halfH)
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Spheres should not intersect with cylinders in foreign namespaces");
-  }
-
-  /** Tests that spheres from different namespaces do not intersect with cones. */
-  @Test
-  public void testSphereNoIntersectWithCone() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Sphere inv noIntersectWithCone:
           let foreignShapes =
@@ -517,21 +294,7 @@ public class BrakeSystemConstraintTest {
               let rSum: Real = self.radius + o.baseRadius in
               dx*dx + dy*dy + dz*dz >= (rSum + halfH) * (rSum + halfH)
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Spheres should not intersect with cones in foreign namespaces");
-  }
-
-  /** Tests that spheres from different namespaces do not intersect with tubes. */
-  @Test
-  public void testSphereNoIntersectWithTube() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Sphere inv noIntersectWithTube:
           let foreignShapes =
@@ -554,21 +317,7 @@ public class BrakeSystemConstraintTest {
               let rSum: Real = self.radius + o.outerRadius in
               dx*dx + dy*dy + dz*dz >= (rSum + halfH) * (rSum + halfH)
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Spheres should not intersect with tubes in foreign namespaces");
-  }
-
-  /** Tests that spheres from different namespaces do not intersect with boxes. */
-  @Test
-  public void testSphereNoIntersectWithBox() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Sphere inv noIntersectWithBox:
           let foreignShapes =
@@ -602,21 +351,7 @@ public class BrakeSystemConstraintTest {
               let bound: Real = self.radius + halfW + halfH + halfD in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Spheres should not intersect with boxes in foreign namespaces");
-  }
-
-  /** Tests that spheres from different namespaces do not intersect with prisms. */
-  @Test
-  public void testSphereNoIntersectWithPrism() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Sphere inv noIntersectWithPrism:
           let foreignShapes =
@@ -655,21 +390,7 @@ public class BrakeSystemConstraintTest {
               dy.abs() >= self.radius + (extMaxY - extMinY) / 2.0 or
               dz.abs() >= self.radius + (extMaxZ - extMinZ) / 2.0
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Spheres should not intersect with prisms in foreign namespaces");
-  }
-
-  /** Tests that spheres from different namespaces do not intersect with pyramids. */
-  @Test
-  public void testSphereNoIntersectWithPyramid() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Sphere inv noIntersectWithPyramid:
           let foreignShapes =
@@ -684,25 +405,8 @@ public class BrakeSystemConstraintTest {
               let dz: Real = self.center.z - o.apex.z in
               dx*dx + dy*dy + dz*dz >= self.radius * self.radius
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Spheres should not intersect with pyramids in foreign namespaces");
-  }
-
-  // ---------------------------------------------------------------------------
-  // CAD non-intersection constraints: Cylinder
-  // ---------------------------------------------------------------------------
-
-  /** Tests that cylinders from different namespaces do not intersect with other cylinders. */
-  @Test
-  public void testCylinderNoIntersectWithCylinder() throws Exception {
-    String constraint =
+        """,
+        // ── Cylinder non-intersection ────────────────────────────────────────
         """
         context cad::Cylinder inv noIntersectWithCylinder:
           let foreignShapes =
@@ -733,22 +437,7 @@ public class BrakeSystemConstraintTest {
               dx*dx + dy*dy + dz*dz >=
                 (rSum + halfH1 + halfH2) * (rSum + halfH1 + halfH2)
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(),
-        "Cylinders should not intersect with cylinders in foreign namespaces");
-  }
-
-  /** Tests that cylinders from different namespaces do not intersect with cones. */
-  @Test
-  public void testCylinderNoIntersectWithCone() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cylinder inv noIntersectWithCone:
           let foreignShapes =
@@ -779,21 +468,7 @@ public class BrakeSystemConstraintTest {
               dx*dx + dy*dy + dz*dz >=
                 (rSum + halfH1 + halfH2) * (rSum + halfH1 + halfH2)
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Cylinders should not intersect with cones in foreign namespaces");
-  }
-
-  /** Tests that cylinders from different namespaces do not intersect with tubes. */
-  @Test
-  public void testCylinderNoIntersectWithTube() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cylinder inv noIntersectWithTube:
           let foreignShapes =
@@ -824,21 +499,7 @@ public class BrakeSystemConstraintTest {
               dx*dx + dy*dy + dz*dz >=
                 (rSum + halfH1 + halfH2) * (rSum + halfH1 + halfH2)
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Cylinders should not intersect with tubes in foreign namespaces");
-  }
-
-  /** Tests that cylinders from different namespaces do not intersect with boxes. */
-  @Test
-  public void testCylinderNoIntersectWithBox() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cylinder inv noIntersectWithBox:
           let foreignShapes =
@@ -879,21 +540,7 @@ public class BrakeSystemConstraintTest {
               let bound: Real = self.radius + halfH1 + halfW + halfH2 + halfD in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Cylinders should not intersect with boxes in foreign namespaces");
-  }
-
-  /** Tests that cylinders from different namespaces do not intersect with prisms. */
-  @Test
-  public void testCylinderNoIntersectWithPrism() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cylinder inv noIntersectWithPrism:
           let foreignShapes =
@@ -941,21 +588,7 @@ public class BrakeSystemConstraintTest {
                                 (extMaxZ - extMinZ) / 2.0 in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Cylinders should not intersect with prisms in foreign namespaces");
-  }
-
-  /** Tests that cylinders from different namespaces do not intersect with pyramids. */
-  @Test
-  public void testCylinderNoIntersectWithPyramid() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cylinder inv noIntersectWithPyramid:
           let foreignShapes =
@@ -978,25 +611,8 @@ public class BrakeSystemConstraintTest {
               let bound: Real = self.radius + halfH1 in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Cylinders should not intersect with pyramids in foreign namespaces");
-  }
-
-  // ---------------------------------------------------------------------------
-  // CAD non-intersection constraints: Cone
-  // ---------------------------------------------------------------------------
-
-  /** Tests that cones from different namespaces do not intersect with other cones. */
-  @Test
-  public void testConeNoIntersectWithCone() throws Exception {
-    String constraint =
+        """,
+        // ── Cone non-intersection ────────────────────────────────────────────
         """
         context cad::Cone inv noIntersectWithCone:
           let foreignShapes =
@@ -1027,20 +643,7 @@ public class BrakeSystemConstraintTest {
               dx*dx + dy*dy + dz*dz >=
                 (rSum + halfH1 + halfH2) * (rSum + halfH1 + halfH2)
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "Cones should not intersect with cones in foreign namespaces");
-  }
-
-  /** Tests that cones from different namespaces do not intersect with tubes. */
-  @Test
-  public void testConeNoIntersectWithTube() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cone inv noIntersectWithTube:
           let foreignShapes =
@@ -1071,23 +674,10 @@ public class BrakeSystemConstraintTest {
               dx*dx + dy*dy + dz*dz >=
                 (rSum + halfH1 + halfH2) * (rSum + halfH1 + halfH2)
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "Cones should not intersect with tubes in foreign namespaces");
-  }
-
-  /** Tests that cones from different namespaces do not intersect with boxes. */
-  @Test
-  public void testConeNoIntersectWithBox() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cone inv noIntersectWithBox:
-          let foreignShapes: Set(Shape) =
+          let foreignShapes: Bag(Shape) =
             cad::Namespace.allInstances()
               .reject(ns | ns.shapes.includes(self))
               .collect(ns | ns.shapes).flatten()
@@ -1126,23 +716,10 @@ public class BrakeSystemConstraintTest {
               let bound: Real = self.baseRadius + halfH1 + halfW + halfH2 + halfD in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "Cones should not intersect with boxes in foreign namespaces");
-  }
-
-  /** Tests that cones from different namespaces do not intersect with prisms. */
-  @Test
-  public void testConeNoIntersectWithPrism() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cone inv noIntersectWithPrism:
-          let foreignShapes: Set(Shape) =
+          let foreignShapes: Bag(Shape) =
             cad::Namespace.allInstances()
               .reject(ns | ns.shapes.includes(self))
               .collect(ns | ns.shapes).flatten()
@@ -1188,21 +765,7 @@ public class BrakeSystemConstraintTest {
                                 (extMaxZ - extMinZ) / 2.0 in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Cones should not intersect with prisms in foreign namespaces");
-  }
-
-  /** Tests that cones from different namespaces do not intersect with pyramids. */
-  @Test
-  public void testConeNoIntersectWithPyramid() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Cone inv noIntersectWithPyramid:
           let foreignShapes =
@@ -1225,25 +788,8 @@ public class BrakeSystemConstraintTest {
               let bound: Real = self.baseRadius + halfH1 in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Cones should not intersect with pyramids in foreign namespaces");
-  }
-
-  // ---------------------------------------------------------------------------
-  // CAD non-intersection constraints: Tube
-  // ---------------------------------------------------------------------------
-
-  /** Tests that tubes from different namespaces do not intersect with other tubes. */
-  @Test
-  public void testTubeNoIntersectWithTube() throws Exception {
-    String constraint =
+        """,
+        // ── Tube non-intersection ────────────────────────────────────────────
         """
         context cad::Tube inv noIntersectWithTube:
           let foreignShapes =
@@ -1274,20 +820,7 @@ public class BrakeSystemConstraintTest {
               dx*dx + dy*dy + dz*dz >=
                 (rSum + halfH1 + halfH2) * (rSum + halfH1 + halfH2)
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "Tubes should not intersect with tubes in foreign namespaces");
-  }
-
-  /** Tests that tubes from different namespaces do not intersect with boxes. */
-  @Test
-  public void testTubeNoIntersectWithBox() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Tube inv noIntersectWithBox:
           let foreignShapes =
@@ -1328,20 +861,7 @@ public class BrakeSystemConstraintTest {
               let bound: Real = self.outerRadius + halfH1 + halfW + halfH2 + halfD in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "Tubes should not intersect with boxes in foreign namespaces");
-  }
-
-  /** Tests that tubes from different namespaces do not intersect with prisms. */
-  @Test
-  public void testTubeNoIntersectWithPrism() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Tube inv noIntersectWithPrism:
           let foreignShapes =
@@ -1389,21 +909,7 @@ public class BrakeSystemConstraintTest {
                                 (extMaxZ - extMinZ) / 2.0 in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Tubes should not intersect with prisms in foreign namespaces");
-  }
-
-  /** Tests that tubes from different namespaces do not intersect with pyramids. */
-  @Test
-  public void testTubeNoIntersectWithPyramid() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Tube inv noIntersectWithPyramid:
           let foreignShapes =
@@ -1426,25 +932,8 @@ public class BrakeSystemConstraintTest {
               let bound: Real = self.outerRadius + halfH1 in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Tubes should not intersect with pyramids in foreign namespaces");
-  }
-
-  // ---------------------------------------------------------------------------
-  // CAD non-intersection constraints: Box
-  // ---------------------------------------------------------------------------
-
-  /** Tests that boxes from different namespaces do not intersect with other boxes. */
-  @Test
-  public void testBoxNoIntersectWithBox() throws Exception {
-    String constraint =
+        """,
+        // ── Box non-intersection ─────────────────────────────────────────────
         """
         context cad::Box inv noIntersectWithBox:
           let foreignShapes =
@@ -1496,20 +985,7 @@ public class BrakeSystemConstraintTest {
               let bound: Real = half1W + half1H + half1D + half2W + half2H + half2D in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(result.isSatisfied(), "Boxes should not intersect with boxes in foreign namespaces");
-  }
-
-  /** Tests that boxes from different namespaces do not intersect with prisms. */
-  @Test
-  public void testBoxNoIntersectWithPrism() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Box inv noIntersectWithPrism:
           let foreignShapes =
@@ -1568,21 +1044,7 @@ public class BrakeSystemConstraintTest {
                                 (extMaxZ - extMinZ) / 2.0 in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Boxes should not intersect with prisms in foreign namespaces");
-  }
-
-  /** Tests that boxes from different namespaces do not intersect with pyramids. */
-  @Test
-  public void testBoxNoIntersectWithPyramid() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Box inv noIntersectWithPyramid:
           let foreignShapes =
@@ -1616,25 +1078,8 @@ public class BrakeSystemConstraintTest {
               let bound: Real = half1W + half1H + half1D in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Boxes should not intersect with pyramids in foreign namespaces");
-  }
-
-  // ---------------------------------------------------------------------------
-  // CAD non-intersection constraints: Prism
-  // ---------------------------------------------------------------------------
-
-  /** Tests that prisms from different namespaces do not intersect with other prisms. */
-  @Test
-  public void testPrismNoIntersectWithPrism() throws Exception {
-    String constraint =
+        """,
+        // ── Prism non-intersection ───────────────────────────────────────────
         """
         context cad::Prism inv noIntersectWithPrism:
           let foreignShapes =
@@ -1697,21 +1142,7 @@ public class BrakeSystemConstraintTest {
                 (eMaxY2 - eMinY2) / 2.0 + (eMaxZ2 - eMinZ2) / 2.0 in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Prisms should not intersect with prisms in foreign namespaces");
-  }
-
-  /** Tests that prisms from different namespaces do not intersect with pyramids. */
-  @Test
-  public void testPrismNoIntersectWithPyramid() throws Exception {
-    String constraint =
+        """,
         """
         context cad::Prism inv noIntersectWithPyramid:
           let foreignShapes =
@@ -1752,25 +1183,8 @@ public class BrakeSystemConstraintTest {
                 (eMaxZ1 - eMinZ1) / 2.0 in
               dx*dx + dy*dy + dz*dz >= bound * bound
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Prisms should not intersect with pyramids in foreign namespaces");
-  }
-
-  // ---------------------------------------------------------------------------
-  // CAD non-intersection constraints: Pyramid
-  // ---------------------------------------------------------------------------
-
-  /** Tests that pyramids from different namespaces do not share the same apex point. */
-  @Test
-  public void testPyramidNoIntersectWithPyramid() throws Exception {
-    String constraint =
+        """,
+        // ── Pyramid non-intersection ─────────────────────────────────────────
         """
         context cad::Pyramid inv noIntersectWithPyramid:
           let foreignShapes =
@@ -1785,14 +1199,6 @@ public class BrakeSystemConstraintTest {
               let dz: Real = self.apex.z - o.apex.z in
               dx*dx + dy*dy + dz*dz > 0.0
             )
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint, new Path[] {CAD_ECORE}, new Path[] {CAD_INSTANCE});
-
-    assertTrue(result.isSuccess(), "Evaluation should succeed: " + result.toDetailedErrorString());
-    assertTrue(
-        result.isSatisfied(), "Pyramids should not share the same apex in foreign namespaces");
+        """);
   }
 }

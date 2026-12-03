@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -17,11 +17,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
-import org.junit.jupiter.api.BeforeAll;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import tools.vitruv.multimodelocl.pipeline.ConstraintResult;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
-import tools.vitruv.multimodelocl.pipeline.MultiModelOCLInterface;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import tools.vitruv.multimodelocl.TestModels;
+import tools.vitruv.multimodelocl.api.MultiModelOclEngine;
+import tools.vitruv.multimodelocl.result.ConstraintResult;
 
 /**
  * Integration tests for cross-metamodel OCL constraints over two LabelGraph metamodels.
@@ -60,9 +64,10 @@ import tools.vitruv.multimodelocl.pipeline.MultiModelOCLInterface;
  * objects each. Every name from LG1 appears exactly once in LG2 with the same label, so all four
  * constraints are satisfied on the base models.
  *
- * @see MultiModelOCLInterface#evaluateConstraint(String, Path[], Path[])
+ * @see tools.vitruv.multimodelocl.api.MultiModelOclEngine#forFiles(Path[], Path[])
  */
-public class LabelGraphCrossMetamodelTest {
+@Tag("slow")
+class LabelGraphCrossMetamodelTest {
 
   // ==================== Metamodels ====================
 
@@ -88,168 +93,71 @@ public class LabelGraphCrossMetamodelTest {
    */
   private static final Path BASE_LABELGRAPH2 = Path.of("base.labelgraph2");
 
-  /** Registers the test model base path before all tests run. */
-  @BeforeAll
-  public static void setupPaths() {
-    MetamodelWrapper.TEST_MODELS_PATH = Path.of("src/test/resources/test-models");
-  }
-
-  // ==================== Constraint 1: exists ====================
+  // ==================== Constraints 1-4: satisfied correspondence checks ====================
 
   /**
-   * Tests that every {@code Labelgraph1::SimpleNode} has a correspondent in {@code Labelgraph2}
-   * identified by matching the three-digit suffix of their names.
+   * Tests the four levels of cross-metamodel correspondence checking described in the class Javadoc
+   * (exists, unique select, label-collection navigation, forAll label consistency).
    *
-   * <p>OCL constraint:
+   * <p>Expected: satisfied for every variant, because every LG1 name suffix appears exactly once in
+   * LG2 with a matching label.
    *
-   * <pre>{@code
-   * context Labelgraph1::SimpleNode inv:
-   *   Labelgraph2::SimpleNode.allInstances().exists(n |
-   *     n.name.substring(7, 9) == self.name.substring(7, 9)
-   *   )
-   * }</pre>
-   *
-   * <p>Expected: satisfied, because every LG1 name suffix appears exactly once in LG2.
+   * @param constraint the OCL constraint variant under test
+   * @param message assertion message describing what satisfaction means for this variant
    */
-  @Test
-  public void testExistsCorrespondentByNameSuffix() throws Exception {
-    String constraint =
-        """
-        context Labelgraph1::SimpleNode inv:
-          Labelgraph2::SimpleNode.allInstances().exists(n |
-            n.name.substring(7, 9) == self.name.substring(7, 9)
-          )
-        """;
-
+  @ParameterizedTest
+  @MethodSource("satisfiedCorrespondenceConstraints")
+  void testCorrespondenceConstraintSatisfied(String constraint, String message) {
     ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {LABELGRAPH1_ECORE, LABELGRAPH2_ECORE},
-            new Path[] {BASE_LABELGRAPH1, BASE_LABELGRAPH2});
+        MultiModelOclEngine.forFiles(
+                new Path[] {LABELGRAPH1_ECORE, LABELGRAPH2_ECORE},
+                new Path[] {BASE_LABELGRAPH1, BASE_LABELGRAPH2})
+            .withModelDirectory(TestModels.DIRECTORY)
+            .evaluate(constraint);
 
     assertTrue(result.isSuccess(), "Compilation and evaluation should succeed");
-    assertTrue(
-        result.isSatisfied(),
-        "Every LG1 SimpleNode should find at least one matching LG2 SimpleNode by name suffix");
+    assertTrue(result.isSatisfied(), message);
   }
 
-  // ==================== Constraint 2: select + size == 1 ====================
-
-  /**
-   * Tests that the correspondence is unique: for every {@code Labelgraph1::SimpleNode}, the {@code
-   * select} over {@code Labelgraph2::SimpleNode.allInstances()} returns exactly one match.
-   *
-   * <p>OCL constraint:
-   *
-   * <pre>{@code
-   * context Labelgraph1::SimpleNode inv:
-   *   Labelgraph2::SimpleNode.allInstances().select(n |
-   *     n.name.substring(7, 9) == self.name.substring(7, 9)
-   *   ).size() == 1
-   * }</pre>
-   *
-   * <p>Expected: satisfied, because each three-digit suffix is unique within LG2.
-   */
-  @Test
-  public void testCorrespondenceIsUnique() throws Exception {
-    String constraint =
-        """
-        context Labelgraph1::SimpleNode inv:
-          Labelgraph2::SimpleNode.allInstances().select(n |
-            n.name.substring(7, 9) == self.name.substring(7, 9)
-          ).size() == 1
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {LABELGRAPH1_ECORE, LABELGRAPH2_ECORE},
-            new Path[] {BASE_LABELGRAPH1, BASE_LABELGRAPH2});
-
-    assertTrue(result.isSuccess(), "Compilation and evaluation should succeed");
-    assertTrue(
-        result.isSatisfied(),
-        "Each LG1 SimpleNode should find exactly one matching LG2 SimpleNode (unique"
-            + " correspondence)");
-  }
-
-  // ==================== Constraint 3: select + label navigation + size ====================
-
-  /**
-   * Tests flat label-collection navigation over the select result. After selecting the (singleton)
-   * correspondent in LG2, navigating {@code .label} yields a flat collection of label values whose
-   * {@code size()} must equal 1.
-   *
-   * <p>OCL constraint:
-   *
-   * <pre>{@code
-   * context Labelgraph1::SimpleNode inv:
-   *   Labelgraph2::SimpleNode.allInstances().select(n |
-   *     n.name.substring(7, 9) == self.name.substring(7, 9)
-   *   ).label.size() == 1
-   * }</pre>
-   *
-   * <p>Expected: satisfied. The select returns a singleton collection; navigating {@code .label} on
-   * it produces a singleton label collection, so {@code size() == 1}.
-   */
-  @Test
-  public void testCorrespondentLabelCollectionSizeIsOne() throws Exception {
-    String constraint =
-        """
-        context Labelgraph1::SimpleNode inv:
-          Labelgraph2::SimpleNode.allInstances().select(n |
-            n.name.substring(7, 9) == self.name.substring(7, 9)
-          ).label.size() == 1
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {LABELGRAPH1_ECORE, LABELGRAPH2_ECORE},
-            new Path[] {BASE_LABELGRAPH1, BASE_LABELGRAPH2});
-
-    assertTrue(result.isSuccess(), "Compilation and evaluation should succeed");
-    assertTrue(
-        result.isSatisfied(), "Label collection of the singleton select result should have size 1");
-  }
-
-  // ==================== Constraint 4: forAll label consistency ====================
-
-  /**
-   * Tests that corresponding nodes in LG1 and LG2 carry the same label value.
-   *
-   * <p>OCL constraint:
-   *
-   * <pre>{@code
-   * context Labelgraph1::SimpleNode inv:
-   *   Labelgraph2::SimpleNode.allInstances().select(n |
-   *     n.name.substring(7, 9) == self.name.substring(7, 9)
-   *   ).forAll(e | e.label == self.label)
-   * }</pre>
-   *
-   * <p>Expected: satisfied. The base models are generated with identical label assignments for
-   * every corresponding node pair.
-   */
-  @Test
-  public void testCorrespondentLabelsMatch() throws Exception {
-    String constraint =
-        """
-        context Labelgraph1::SimpleNode inv:
-          Labelgraph2::SimpleNode.allInstances().select(n |
-            n.name.substring(7, 9) == self.name.substring(7, 9)
-          ).forAll(e | e.label == self.label)
-        """;
-
-    ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {LABELGRAPH1_ECORE, LABELGRAPH2_ECORE},
-            new Path[] {BASE_LABELGRAPH1, BASE_LABELGRAPH2});
-
-    assertTrue(result.isSuccess(), "Compilation and evaluation should succeed");
-    assertTrue(
-        result.isSatisfied(),
-        "Corresponding LG1/LG2 SimpleNodes should have identical label values");
+  static Stream<Arguments> satisfiedCorrespondenceConstraints() {
+    return Stream.of(
+        // Constraint 1: exists
+        Arguments.of(
+            """
+            context Labelgraph1::SimpleNode inv:
+              Labelgraph2::SimpleNode.allInstances().exists(n |
+                n.name.substring(7, 9) == self.name.substring(7, 9)
+              )
+            """,
+            "Every LG1 SimpleNode should find at least one matching LG2 SimpleNode by name suffix"),
+        // Constraint 2: select + size == 1
+        Arguments.of(
+            """
+            context Labelgraph1::SimpleNode inv:
+              Labelgraph2::SimpleNode.allInstances().select(n |
+                n.name.substring(7, 9) == self.name.substring(7, 9)
+              ).size() == 1
+            """,
+            "Each LG1 SimpleNode should find exactly one matching LG2 SimpleNode (unique"
+                + " correspondence)"),
+        // Constraint 3: select + label navigation + size
+        Arguments.of(
+            """
+            context Labelgraph1::SimpleNode inv:
+              Labelgraph2::SimpleNode.allInstances().select(n |
+                n.name.substring(7, 9) == self.name.substring(7, 9)
+              ).label.size() == 1
+            """,
+            "Label collection of the singleton select result should have size 1"),
+        // Constraint 4: forAll label consistency
+        Arguments.of(
+            """
+            context Labelgraph1::SimpleNode inv:
+              Labelgraph2::SimpleNode.allInstances().select(n |
+                n.name.substring(7, 9) == self.name.substring(7, 9)
+              ).forAll(e | e.label == self.label)
+            """,
+            "Corresponding LG1/LG2 SimpleNodes should have identical label values"));
   }
 
   // ==================== Violation test: forAll vacuously true ====================
@@ -265,7 +173,7 @@ public class LabelGraphCrossMetamodelTest {
    * never evaluated.
    */
   @Test
-  public void testForAllVacuouslyTrueWithoutLG2Instances() throws Exception {
+  void testForAllVacuouslyTrueWithoutLG2Instances() {
     String constraint =
         """
         context Labelgraph1::SimpleNode inv:
@@ -276,10 +184,10 @@ public class LabelGraphCrossMetamodelTest {
 
     // Load only LG1 instance — LG2 allInstances() is empty
     ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {LABELGRAPH1_ECORE, LABELGRAPH2_ECORE},
-            new Path[] {BASE_LABELGRAPH1});
+        MultiModelOclEngine.forFiles(
+                new Path[] {LABELGRAPH1_ECORE, LABELGRAPH2_ECORE}, new Path[] {BASE_LABELGRAPH1})
+            .withModelDirectory(TestModels.DIRECTORY)
+            .evaluate(constraint);
 
     assertTrue(result.isSuccess(), "Compilation and evaluation should succeed");
     assertTrue(
@@ -299,7 +207,7 @@ public class LabelGraphCrossMetamodelTest {
    * <p>Expected: not satisfied, because the LG2 model is absent.
    */
   @Test
-  public void testExistsFailsWithoutLG2Instances() throws Exception {
+  void testExistsFailsWithoutLG2Instances() {
     String constraint =
         """
         context Labelgraph1::SimpleNode inv:
@@ -310,10 +218,10 @@ public class LabelGraphCrossMetamodelTest {
 
     // Load only LG1 instance — LG2 allInstances() returns empty collection
     ConstraintResult result =
-        MultiModelOCLInterface.evaluateConstraint(
-            constraint,
-            new Path[] {LABELGRAPH1_ECORE, LABELGRAPH2_ECORE},
-            new Path[] {BASE_LABELGRAPH1});
+        MultiModelOclEngine.forFiles(
+                new Path[] {LABELGRAPH1_ECORE, LABELGRAPH2_ECORE}, new Path[] {BASE_LABELGRAPH1})
+            .withModelDirectory(TestModels.DIRECTORY)
+            .evaluate(constraint);
 
     assertTrue(result.isSuccess(), "Compilation and evaluation should succeed");
     assertFalse(

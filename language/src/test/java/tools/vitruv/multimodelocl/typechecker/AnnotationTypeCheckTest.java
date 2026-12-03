@@ -4,11 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
-import org.junit.jupiter.api.BeforeAll;
+import org.eclipse.emf.ecore.EPackage;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
-import tools.vitruv.multimodelocl.pipeline.ConstraintResult;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
-import tools.vitruv.multimodelocl.pipeline.MultiModelOCLInterface;
+import tools.vitruv.multimodelocl.TestModels;
+import tools.vitruv.multimodelocl.api.MultiModelOclEngine;
+import tools.vitruv.multimodelocl.result.ConstraintResult;
 
 /**
  * Tests for @severity and @message annotation type-checking.
@@ -22,9 +23,12 @@ class AnnotationTypeCheckTest {
       Path.of("src/test/resources/test-metamodels/brakesystem.ecore");
   private static final Path BRAKESYSTEM_INSTANCE = Path.of("brakesystem.brakesystem");
 
-  @BeforeAll
-  static void setupPaths() {
-    MetamodelWrapper.TEST_MODELS_PATH = Path.of("src/test/resources/test-models");
+  @AfterAll
+  static void cleanupRegistry() {
+    EPackage.Registry.INSTANCE.remove("http://vitruv.tools/brakesystem/model");
+    EPackage.Registry.INSTANCE.remove(
+        "http://vitruv.tools/metamodels/dsls/reactions/runtime/correspondence/1.0");
+    EPackage.Registry.INSTANCE.remove("http://vitruv.tools/metamodels/change/correspondence/1.0");
   }
 
   @Test
@@ -32,9 +36,10 @@ class AnnotationTypeCheckTest {
     ConstraintResult result =
         eval(
             """
-        context brakesystem::BrakeDisk inv:
-            @severity CRITICAL
-            self.diameterInMM > 0""");
+            context brakesystem::BrakeDisk inv:
+                @severity CRITICAL
+                self.diameterInMM > 0\
+            """);
     assertTrue(
         result.isSuccess(),
         "Expected success for @severity CRITICAL: " + result.toDetailedErrorString());
@@ -45,9 +50,10 @@ class AnnotationTypeCheckTest {
     ConstraintResult result =
         eval(
             """
-        context brakesystem::BrakeDisk inv:
-            @severity WARNING
-            self.diameterInMM > 0""");
+            context brakesystem::BrakeDisk inv:
+                @severity WARNING
+                self.diameterInMM > 0\
+            """);
     assertTrue(
         result.isSuccess(),
         "Expected success for @severity WARNING: " + result.toDetailedErrorString());
@@ -58,9 +64,10 @@ class AnnotationTypeCheckTest {
     ConstraintResult result =
         eval(
             """
-        context brakesystem::BrakeDisk inv:
-            @severity MAJOR
-            self.diameterInMM > 0""");
+            context brakesystem::BrakeDisk inv:
+                @severity MAJOR
+                self.diameterInMM > 0\
+            """);
     assertTrue(
         result.isSuccess(),
         "Expected success for @severity MAJOR: " + result.toDetailedErrorString());
@@ -71,9 +78,10 @@ class AnnotationTypeCheckTest {
     ConstraintResult result =
         eval(
             """
-        context brakesystem::BrakeDisk inv:
-            @severity MINOR
-            self.diameterInMM > 0""");
+            context brakesystem::BrakeDisk inv:
+                @severity MINOR
+                self.diameterInMM > 0\
+            """);
     assertTrue(
         result.isSuccess(),
         "Expected success for @severity MINOR: " + result.toDetailedErrorString());
@@ -84,9 +92,10 @@ class AnnotationTypeCheckTest {
     ConstraintResult result =
         eval(
             """
-        context brakesystem::BrakeDisk inv:
-            @severity INFO
-            self.diameterInMM > 0""");
+            context brakesystem::BrakeDisk inv:
+                @severity INFO
+                self.diameterInMM > 0\
+            """);
     assertTrue(
         result.isSuccess(),
         "Expected success for @severity INFO: " + result.toDetailedErrorString());
@@ -97,9 +106,10 @@ class AnnotationTypeCheckTest {
     ConstraintResult result =
         eval(
             """
-        context brakesystem::BrakeDisk inv:
-            @severity BLOCKER
-            self.diameterInMM > 0""");
+            context brakesystem::BrakeDisk inv:
+                @severity BLOCKER
+                self.diameterInMM > 0\
+            """);
     assertFalse(result.isSuccess(), "Expected failure for unknown severity BLOCKER");
     assertTrue(
         result.getCompilerErrors().stream().anyMatch(e -> e.getMessage().contains("BLOCKER")),
@@ -111,9 +121,10 @@ class AnnotationTypeCheckTest {
     ConstraintResult result =
         eval(
             """
-        context brakesystem::BrakeDisk inv:
-            @message "Brake disk {self.name} is invalid"
-            self.diameterInMM > 0""");
+            context brakesystem::BrakeDisk inv:
+                @message "Brake disk {self.name} is invalid"
+                self.diameterInMM > 0\
+            """);
     assertTrue(
         result.isSuccess(),
         "Expected success for @message annotation: " + result.toDetailedErrorString());
@@ -124,10 +135,11 @@ class AnnotationTypeCheckTest {
     ConstraintResult result =
         eval(
             """
-        context brakesystem::BrakeDisk inv:
-            @severity WARNING
-            @message "Brake disk {self.name} has invalid diameter"
-            self.diameterInMM > 0""");
+            context brakesystem::BrakeDisk inv:
+                @severity WARNING
+                @message "Brake disk {self.name} has invalid diameter"
+                self.diameterInMM > 0\
+            """);
     assertTrue(
         result.isSuccess(),
         "Expected success for combined annotations: " + result.toDetailedErrorString());
@@ -138,10 +150,11 @@ class AnnotationTypeCheckTest {
     ConstraintResult result =
         eval(
             """
-        context brakesystem::BrakeDisk inv:
-            @severity WARNING
-            @severity CRITICAL
-            self.diameterInMM > 0""");
+            context brakesystem::BrakeDisk inv:
+                @severity WARNING
+                @severity CRITICAL
+                self.diameterInMM > 0\
+            """);
     assertFalse(result.isSuccess(), "Expected failure for duplicate @severity");
     assertTrue(
         result.getCompilerErrors().stream().anyMatch(e -> e.getMessage().contains("@severity")),
@@ -153,10 +166,11 @@ class AnnotationTypeCheckTest {
     ConstraintResult result =
         eval(
             """
-        context brakesystem::BrakeDisk inv:
-            @message "first"
-            @message "second"
-            self.diameterInMM > 0""");
+            context brakesystem::BrakeDisk inv:
+                @message "first"
+                @message "second"
+                self.diameterInMM > 0\
+            """);
     assertFalse(result.isSuccess(), "Expected failure for duplicate @message");
     assertTrue(
         result.getCompilerErrors().stream().anyMatch(e -> e.getMessage().contains("@message")),
@@ -164,7 +178,9 @@ class AnnotationTypeCheckTest {
   }
 
   private ConstraintResult eval(String constraint) {
-    return MultiModelOCLInterface.evaluateConstraint(
-        constraint, new Path[] {BRAKESYSTEM_ECORE}, new Path[] {BRAKESYSTEM_INSTANCE});
+    return MultiModelOclEngine.forFiles(
+            new Path[] {BRAKESYSTEM_ECORE}, new Path[] {BRAKESYSTEM_INSTANCE})
+        .withModelDirectory(TestModels.DIRECTORY)
+        .evaluate(constraint);
   }
 }
