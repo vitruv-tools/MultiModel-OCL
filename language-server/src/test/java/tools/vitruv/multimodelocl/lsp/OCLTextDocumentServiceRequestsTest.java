@@ -150,7 +150,7 @@ class OCLTextDocumentServiceRequestsTest {
   }
 
   @Test
-  void withoutClient_analysisAndCloseStillWork() throws Exception {
+  void withoutClient_analysisAndCloseStillWork() {
     service.setClient(null);
     open(VALID);
 

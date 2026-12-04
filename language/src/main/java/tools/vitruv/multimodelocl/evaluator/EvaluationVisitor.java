@@ -580,7 +580,7 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
     }
 
     // Short-circuit: only evaluate the selected branch
-    return condition == LogicalOperand.TRUE ? visit(ctx.thenBranch) : visit(ctx.elseBranch);
+    return visit(condition == LogicalOperand.TRUE ? ctx.thenBranch : ctx.elseBranch);
   }
 
   /**
