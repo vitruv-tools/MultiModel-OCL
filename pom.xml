@@ -140,7 +140,7 @@
             <dependency>
                 <groupId>org.awaitility</groupId>
                 <artifactId>awaitility</artifactId>
-                <version>4.3.0</version>
+                <version>4.4.0</version>
             </dependency>
             <!-- Core library only: archunit-junit5 ships a JUnit 5 platform engine, while this
                  build runs on JUnit 6, so architecture rules are checked from plain Jupiter tests. -->
