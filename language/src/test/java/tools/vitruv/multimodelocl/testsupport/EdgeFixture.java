@@ -90,7 +90,7 @@ public final class EdgeFixture {
     list(root2, "items").add(item("SubB", "b2", 9));
     r2.getContents().add(root2);
 
-    model = LiveModel.of(rs, List.of(r1, r2));
+    model = LiveModel.of(List.of(r1, r2));
   }
 
   /** A fresh copy of the initial model. */

@@ -75,8 +75,7 @@ public final class ConstraintListEvaluator {
       return List.of();
     }
 
-    ExecutorService executor = Executors.newFixedThreadPool(threadPoolSize);
-    try {
+    try (ExecutorService executor = Executors.newFixedThreadPool(threadPoolSize)) {
       List<Future<O>> futures = new ArrayList<>(constraints.size());
       for (I constraint : constraints) {
         Callable<O> call = () -> perConstraintEvaluator.apply(constraint);
@@ -88,8 +87,6 @@ public final class ConstraintListEvaluator {
         results.add(awaitResult(future));
       }
       return results;
-    } finally {
-      executor.shutdown();
     }
   }
 

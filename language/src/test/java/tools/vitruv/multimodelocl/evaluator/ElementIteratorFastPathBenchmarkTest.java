@@ -13,9 +13,12 @@
 
 package tools.vitruv.multimodelocl.evaluator;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tools.vitruv.multimodelocl.evaluator.value.OCLElement;
 import tools.vitruv.multimodelocl.evaluator.value.Value;
@@ -79,18 +82,14 @@ import tools.vitruv.multimodelocl.types.Type;
  * {@code pom.xml} — no dependency, no plugin) and adding it is disproportionate for a single
  * question. This hand-rolled harness follows the same warmup/median-of-blocks/same-JVM-session
  * principles JMH would apply automatically, but remains subject to JIT/GC noise a real benchmark
- * harness would control for better. Results are printed, not asserted on, for the same reason the
+ * harness would control for better. Timings are printed, not asserted on, for the same reason the
  * end-to-end {@code iterate()} timing numbers were reported as observations, not hard assertions.
+ * What is asserted: both strategies see the same elements. Every sum flows into that checksum,
+ * which stands in for JMH's {@code Blackhole} — the JIT cannot eliminate a summation whose result
+ * is compared at the end. Tagged {@code slow}: runs only with the profile {@code all-tests}.
  */
-class ElementIteratorFastPathBenchmark {
-
-  /**
-   * Sink for every measured result, standing in for JMH's {@code Blackhole}: without consuming the
-   * sum somewhere the JIT can't prove is dead, it is free to eliminate part or all of the summation
-   * loop, since the local {@code sum} variable would otherwise never escape the helper method. A
-   * {@code volatile} field forces a real write the JIT must honor.
-   */
-  private static volatile long sink;
+@Tag("slow")
+class ElementIteratorFastPathBenchmarkTest {
 
   private static final int N = 2000;
   private static final int WARMUP_REPS = 2000;
@@ -106,21 +105,21 @@ class ElementIteratorFastPathBenchmark {
     return list;
   }
 
-  private static void sumViaGetElements(Value v) {
+  private static long sumViaGetElements(Value v) {
     long sum = 0;
     for (OCLElement e : v.getElements()) {
       sum += ((OCLElement.IntValue) e).value();
     }
-    sink = sum; // defeat dead-code elimination
+    return sum;
   }
 
-  private static void sumViaElementIterator(Value v) {
+  private static long sumViaElementIterator(Value v) {
     long sum = 0;
     Iterator<OCLElement> it = v.elementIterator();
     while (it.hasNext()) {
       sum += ((OCLElement.IntValue) it.next()).value();
     }
-    sink = sum; // defeat dead-code elimination
+    return sum;
   }
 
   /** Case A supplier: an already-materialized Value (literal-collection-shaped). */
@@ -145,10 +144,12 @@ class ElementIteratorFastPathBenchmark {
   void caseA_alreadyMaterializedReceiver_getElementsVsElementIterator() {
     List<OCLElement> base = buildElements(N);
 
+    long getElementsChecksum = 0;
+    long elementIteratorChecksum = 0;
     // Warmup: exercise both variants so the JIT compiles both before timing either.
     for (int i = 0; i < WARMUP_REPS; i++) {
-      sumViaGetElements(freshEagerValue(base));
-      sumViaElementIterator(freshEagerValue(base));
+      getElementsChecksum += sumViaGetElements(freshEagerValue(base));
+      elementIteratorChecksum += sumViaElementIterator(freshEagerValue(base));
     }
 
     long[] getElementsBlockNanos = new long[MEASURED_BLOCKS];
@@ -157,13 +158,13 @@ class ElementIteratorFastPathBenchmark {
     for (int block = 0; block < MEASURED_BLOCKS; block++) {
       long t0 = System.nanoTime();
       for (int i = 0; i < REPS_PER_BLOCK; i++) {
-        sumViaGetElements(freshEagerValue(base));
+        getElementsChecksum += sumViaGetElements(freshEagerValue(base));
       }
       getElementsBlockNanos[block] = System.nanoTime() - t0;
 
       long t1 = System.nanoTime();
       for (int i = 0; i < REPS_PER_BLOCK; i++) {
-        sumViaElementIterator(freshEagerValue(base));
+        elementIteratorChecksum += sumViaElementIterator(freshEagerValue(base));
       }
       elementIteratorBlockNanos[block] = System.nanoTime() - t1;
     }
@@ -182,6 +183,8 @@ class ElementIteratorFastPathBenchmark {
             + " blocks x "
             + REPS_PER_BLOCK
             + " reps)");
+    assertEquals(
+        getElementsChecksum, elementIteratorChecksum, "both strategies see the same elements");
   }
 
   @Test
@@ -194,9 +197,12 @@ class ElementIteratorFastPathBenchmark {
       right.set(i, left.get(i));
     }
 
+    long getElementsChecksum = 0;
+    long elementIteratorChecksum = 0;
+
     for (int i = 0; i < WARMUP_REPS; i++) {
-      sumViaGetElements(freshLazyUnionValue(left, right));
-      sumViaElementIterator(freshLazyUnionValue(left, right));
+      getElementsChecksum += sumViaGetElements(freshLazyUnionValue(left, right));
+      elementIteratorChecksum += sumViaElementIterator(freshLazyUnionValue(left, right));
     }
 
     long[] getElementsBlockNanos = new long[MEASURED_BLOCKS];
@@ -205,13 +211,13 @@ class ElementIteratorFastPathBenchmark {
     for (int block = 0; block < MEASURED_BLOCKS; block++) {
       long t0 = System.nanoTime();
       for (int i = 0; i < REPS_PER_BLOCK; i++) {
-        sumViaGetElements(freshLazyUnionValue(left, right));
+        getElementsChecksum += sumViaGetElements(freshLazyUnionValue(left, right));
       }
       getElementsBlockNanos[block] = System.nanoTime() - t0;
 
       long t1 = System.nanoTime();
       for (int i = 0; i < REPS_PER_BLOCK; i++) {
-        sumViaElementIterator(freshLazyUnionValue(left, right));
+        elementIteratorChecksum += sumViaElementIterator(freshLazyUnionValue(left, right));
       }
       elementIteratorBlockNanos[block] = System.nanoTime() - t1;
     }
@@ -230,5 +236,7 @@ class ElementIteratorFastPathBenchmark {
             + " blocks x "
             + REPS_PER_BLOCK
             + " reps)");
+    assertEquals(
+        getElementsChecksum, elementIteratorChecksum, "both strategies see the same elements");
   }
 }

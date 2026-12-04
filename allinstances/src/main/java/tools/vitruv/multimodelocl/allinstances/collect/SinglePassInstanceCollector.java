@@ -75,29 +75,40 @@ public class SinglePassInstanceCollector {
     while (!stack.isEmpty()) {
       EObject current = stack.pop();
       classify(current, cacheConfig, result, kindMatchCache);
-
-      // the pruning only covers analysed classes; below anything else, walk every containment
-      boolean prunable = cacheConfig.isAnalyzed(current.eClass());
-      List<EObject> children = new ArrayList<>();
-      for (EReference containment : current.eClass().getEAllContainments()) {
-        if (prunable && !traversableRefs.contains(containment)) {
-          continue;
-        }
-        Object value = current.eGet(containment, false);
-        if (containment.isMany()) {
-          for (Object child : (List<?>) value) {
-            children.add((EObject) child);
-          }
-        } else if (value != null) {
-          children.add((EObject) value);
-        }
-      }
+      List<EObject> children = childrenToVisit(current, cacheConfig, traversableRefs);
       for (int i = children.size() - 1; i >= 0; i--) {
         stack.push(children.get(i));
       }
     }
 
     return result;
+  }
+
+  /**
+   * The containment children of {@code current} to descend into, in containment order. The pruning
+   * only covers analysed classes; below anything else, every containment is walked.
+   */
+  private static List<EObject> childrenToVisit(
+      EObject current, CacheConfiguration cacheConfig, Set<EReference> traversableRefs) {
+    boolean prunable = cacheConfig.isAnalyzed(current.eClass());
+    List<EObject> children = new ArrayList<>();
+    for (EReference containment : current.eClass().getEAllContainments()) {
+      if (!prunable || traversableRefs.contains(containment)) {
+        addContained(children, current.eGet(containment, false), containment.isMany());
+      }
+    }
+    return children;
+  }
+
+  /** Adds the object(s) of a containment value to {@code children}. */
+  private static void addContained(List<EObject> children, Object value, boolean many) {
+    if (many) {
+      for (Object child : (List<?>) value) {
+        children.add((EObject) child);
+      }
+    } else if (value != null) {
+      children.add((EObject) value);
+    }
   }
 
   /**

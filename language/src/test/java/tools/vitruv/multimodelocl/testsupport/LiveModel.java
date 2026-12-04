@@ -72,7 +72,7 @@ public final class LiveModel implements ModelAccess {
   }
 
   /** Wraps programmatically built resources as a live model. */
-  public static LiveModel of(ResourceSet resourceSet, List<Resource> modelResources) {
+  public static LiveModel of(List<Resource> modelResources) {
     return new LiveModel(new ArrayList<>(modelResources));
   }
 

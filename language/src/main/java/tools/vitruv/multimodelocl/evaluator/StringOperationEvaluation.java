@@ -84,11 +84,10 @@ final class StringOperationEvaluation {
    * <p>Expects a singleton receiver containing a {@code String} value. Returns the number of
    * characters in the string as an {@code INTEGER} singleton.
    *
-   * @param ctx the parse tree node for the {@code length()} operation
    * @return a singleton {@code INTEGER} value representing the string length, or an error value if
    *     the receiver is not a singleton {@code String}
    */
-  Value length(MultiModelOCLParser.LengthOpContext ctx) {
+  Value length() {
     Value receiver = context.receiver();
     if (receiver.isEmpty()) {
       return Value.empty(Type.optional(Type.INTEGER)); // ¿String? receiver without value
@@ -152,10 +151,9 @@ final class StringOperationEvaluation {
    *
    * <p><b>Example:</b> {@code 'hello'.toUpper()} → {@code 'HELLO'}
    *
-   * @param ctx The toUpper operation node
    * @return A singleton string value in uppercase
    */
-  Value toUpper(MultiModelOCLParser.ToUpperOpContext ctx) {
+  Value toUpper() {
     Value receiver = context.receiver();
     if (receiver.isEmpty()) {
       return receiver;
@@ -176,10 +174,9 @@ final class StringOperationEvaluation {
    *
    * <p><b>Example:</b> {@code 'HELLO'.toLower()} → {@code 'hello'}
    *
-   * @param ctx The toLower operation node
    * @return A singleton string value in lowercase
    */
-  Value toLower(MultiModelOCLParser.ToLowerOpContext ctx) {
+  Value toLower() {
     Value receiver = context.receiver();
     if (receiver.isEmpty()) {
       return receiver;
@@ -273,12 +270,11 @@ final class StringOperationEvaluation {
    *
    * <p>Example: {@code ' 42 '->toInteger()} yields {@code 42}
    *
-   * @param ctx the parse tree node for the {@code toInteger()} operation
    * @return a singleton {@code INTEGER} value parsed from the receiver string; or an empty {@code
    *     INTEGER} value ("no object") if the receiver is not a singleton {@code String} or the
    *     string cannot be parsed as a decimal integer
    */
-  Value toInteger(MultiModelOCLParser.ToIntegerOpContext ctx) {
+  Value toInteger() {
     Value receiver = context.receiver();
     if (receiver.isEmpty()) {
       return Value.empty(Type.INTEGER);
@@ -303,12 +299,11 @@ final class StringOperationEvaluation {
    *
    * <p>Example: {@code ' 3.14 '->toReal()} yields {@code 3.14}
    *
-   * @param ctx the parse tree node for the {@code toReal()} operation
    * @return a singleton {@code DOUBLE} value parsed from the receiver string; or an empty {@code
    *     DOUBLE} value ("no object") if the receiver is not a singleton {@code String} or the string
    *     cannot be parsed as a floating-point number
    */
-  Value toReal(MultiModelOCLParser.ToRealOpContext ctx) {
+  Value toReal() {
     Value receiver = context.receiver();
     if (receiver.isEmpty()) {
       return Value.empty(Type.DOUBLE);
@@ -332,11 +327,10 @@ final class StringOperationEvaluation {
    *
    * <p>Example: {@code 'hello'->characters()} yields {@code Sequence{'h','e','l','l','o'}}
    *
-   * @param ctx the parse tree node for the {@code characters()} operation
    * @return a {@code Sequence<String>} of single-character strings in source order; or an error
    *     value if the receiver is not a singleton {@code String}
    */
-  Value characters(MultiModelOCLParser.CharactersOpContext ctx) {
+  Value characters() {
     Value receiver = context.receiver();
     if (receiver.isEmpty()) {
       return Value.of(List.of(), Type.sequence(Type.STRING));

@@ -15,7 +15,7 @@ package tools.vitruv.multimodelocl.typechecker;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.tree.TerminalNode;
 import tools.vitruv.multimodelocl.MultiModelOCLParser;
@@ -713,7 +713,7 @@ final class IteratorOperationTyping {
       Type iterVarType,
       ParserRuleContext body,
       String opName,
-      Function<Type, Type> resultRule) {
+      UnaryOperator<Type> resultRule) {
     Scope iterScope = context.scopes().getScope(ctx);
     if (iterScope == null) {
       context.error(ctx, TypeCheckVisitor.ERR_NO_SCOPE);

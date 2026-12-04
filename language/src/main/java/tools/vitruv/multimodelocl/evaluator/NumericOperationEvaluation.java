@@ -41,10 +41,9 @@ final class NumericOperationEvaluation {
    *
    * <p><b>Example:</b> {@code (-3).abs()} → {@code 3}, {@code (-2.5).abs()} → {@code 2.5}
    *
-   * @param ctx The abs operation node
    * @return A collection with absolute values
    */
-  Value abs(MultiModelOCLParser.AbsOpContext ctx) {
+  Value abs() {
     Value receiver = context.receiver();
     List<OCLElement> results = new ArrayList<>();
     for (OCLElement elem : receiver.getElements()) {

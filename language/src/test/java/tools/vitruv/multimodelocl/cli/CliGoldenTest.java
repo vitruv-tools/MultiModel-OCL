@@ -14,6 +14,7 @@
 package tools.vitruv.multimodelocl.cli;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -106,6 +107,7 @@ class CliGoldenTest {
       }
     }
     Files.write(file, rewritten, StandardCharsets.UTF_8);
+    assertTrue(Files.size(file) > 0, "the golden file was rewritten");
   }
 
   /** Runs the CLI with {@code args}: the exit status and every output and error line. */

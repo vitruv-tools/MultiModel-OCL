@@ -169,8 +169,7 @@ public final class SnapshotPreState implements PreState {
       EObject postObject = lookup(postResource, fragment);
       if (postObject != null
           && postObject.eClass() == preObject.eClass()
-          && !postToPre.containsKey(postObject)) {
-        postToPre.put(postObject, preObject);
+          && postToPre.putIfAbsent(postObject, preObject) == null) {
         preToPost.put(preObject, postObject);
       }
     }

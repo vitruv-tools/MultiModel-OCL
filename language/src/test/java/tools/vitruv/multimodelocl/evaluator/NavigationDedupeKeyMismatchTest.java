@@ -13,6 +13,8 @@
 
 package tools.vitruv.multimodelocl.evaluator;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Collection;
@@ -197,9 +199,9 @@ class NavigationDedupeKeyMismatchTest {
           "Pass 3 (Evaluation) failed: " + evaluator.getErrorCollector().getErrors());
     }
 
-    assertTrue(result.size() == 1, "Expected exactly one invariant result");
+    assertEquals(1, result.size(), "Expected exactly one invariant result");
     Boolean bool = result.getElements().get(0).tryGetBool();
-    assertTrue(bool != null, "Expected a boolean invariant result");
+    assertNotNull(bool, "Expected a boolean invariant result");
     return bool;
   }
 

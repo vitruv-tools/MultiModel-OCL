@@ -783,7 +783,7 @@ class MultiModelOCLErrorHandlingTest {
   private static final Path SATELLITE_HUBBLE =
       Path.of("src/test/resources/test-models/satellite-hubble.satellitesystem");
 
-  private static final Path[] BOTH_ECORES = new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE_2};
+  private static final Path[] BOTH_ECORES = {SPACEMISSION_ECORE, SATELLITE_ECORE_2};
 
   /**
    * Tests serialNumberMatch: Spacecraft whose serialNumber does not appear in any Satellite must be
@@ -1451,7 +1451,7 @@ class MultiModelOCLErrorHandlingTest {
                 """
                 context spaceMission::Spacecraft inv:
                   self.operational == true
-                    spaceMission::Spacecraft.allInstances().exists(~, Type = spaceMission::Spacecraft)
+                  spaceMission::Spacecraft.allInstances().exists(~, Type = spaceMission::Spacecraft)
                 """);
     assertFalse(result.isSuccess(), "Should fail: missing operator between expressions");
     String errors = result.toDetailedErrorString();

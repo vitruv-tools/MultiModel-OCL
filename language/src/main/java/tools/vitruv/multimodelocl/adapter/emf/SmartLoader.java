@@ -220,34 +220,35 @@ public class SmartLoader {
     MetamodelWrapper pre = post.wrapper.newStateWithSameMetamodels();
     Set<String> loadedPackages = post.wrapper.getAvailableMetamodels();
     for (Path xmi : resolved) {
-      Set<String> packages;
-      try {
-        packages = FileValidator.extractAllPackageNamesFromXmi(xmi);
-      } catch (IOException e) {
-        warnings.add(
-            new Warning(
-                Warning.WarningType.UNUSED_MODEL,
-                "Skipping unrecognised pre-state file: " + xmi.getFileName()));
-        continue;
+      String skipReason = preStateSkipReason(xmi, loadedPackages);
+      if (skipReason == null) {
+        loadModelInstance(pre, xmi, fileErrors);
+      } else {
+        warnings.add(new Warning(Warning.WarningType.UNUSED_MODEL, skipReason));
       }
-      Set<String> unknown = new HashSet<>(packages);
-      unknown.removeAll(loadedPackages);
-      unknown.removeAll(BUILT_IN_PACKAGES);
-      if (!unknown.isEmpty()) {
-        warnings.add(
-            new Warning(
-                Warning.WarningType.UNUSED_MODEL,
-                "Skipping pre-state file "
-                    + xmi.getFileName()
-                    + ": no constraint uses its metamodel"));
-        continue;
-      }
-      loadModelInstance(pre, xmi, fileErrors);
     }
     if (!fileErrors.isEmpty()) {
       return new PreStateLoad(null, fileErrors, warnings);
     }
     return new PreStateLoad(SnapshotPreState.match(post.wrapper, pre), fileErrors, warnings);
+  }
+
+  /**
+   * Why the pre-state file {@code xmi} is skipped — it cannot be read, or it uses a metamodel that
+   * is not loaded because no constraint uses it — or {@code null} if it is loaded.
+   */
+  private static String preStateSkipReason(Path xmi, Set<String> loadedPackages) {
+    Set<String> unknown;
+    try {
+      unknown = new HashSet<>(FileValidator.extractAllPackageNamesFromXmi(xmi));
+    } catch (IOException e) {
+      return "Skipping unrecognised pre-state file: " + xmi.getFileName();
+    }
+    unknown.removeAll(loadedPackages);
+    unknown.removeAll(BUILT_IN_PACKAGES);
+    return unknown.isEmpty()
+        ? null
+        : "Skipping pre-state file " + xmi.getFileName() + ": no constraint uses its metamodel";
   }
 
   /**

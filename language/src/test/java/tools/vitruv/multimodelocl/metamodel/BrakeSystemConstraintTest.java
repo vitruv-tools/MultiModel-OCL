@@ -147,11 +147,11 @@ class BrakeSystemConstraintTest {
   void testOriginalConstraintExact() {
     String constraint =
         """
-               context brakesystem::BrakeDisk inv:
-                 let cadDisk = cad::Namespace.allInstances().select(b | b.id == self.id) in
-                 let brakeCaliper = brakesystem::BrakeCaliper.allInstances().first() in
-                 let cadCaliper = cad::Namespace.allInstances().select(b | b.id == brakeCaliper.id) in
-                 cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate)).forAll(p |\
+        context brakesystem::BrakeDisk inv:
+          let cadDisk = cad::Namespace.allInstances().select(b | b.id == self.id) in
+          let brakeCaliper = brakesystem::BrakeCaliper.allInstances().first() in
+          let cadCaliper = cad::Namespace.allInstances().select(b | b.id == brakeCaliper.id) in
+          cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate)).forAll(p |\
         p.oclAsType(cad::Coordinate).x <= self.diameterInMM / 2)\
         """;
     ConstraintResult r = eval(constraint);

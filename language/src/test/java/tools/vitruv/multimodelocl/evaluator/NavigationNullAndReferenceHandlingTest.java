@@ -14,6 +14,7 @@
 package tools.vitruv.multimodelocl.evaluator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -253,7 +254,7 @@ class NavigationNullAndReferenceHandlingTest {
 
     assertEquals(1, result.size(), "Expected exactly one invariant result");
     Boolean bool = result.getElements().get(0).tryGetBool();
-    assertTrue(bool != null, "Expected a boolean invariant result");
+    assertNotNull(bool, "Expected a boolean invariant result");
     return bool;
   }
 

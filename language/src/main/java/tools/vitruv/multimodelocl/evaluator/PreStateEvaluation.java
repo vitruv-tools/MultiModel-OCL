@@ -63,15 +63,12 @@ final class PreStateEvaluation {
     List<OCLElement> results = new ArrayList<>();
     for (OCLElement elem : receiver.getElements()) {
       EObject instance = elem.tryGetInstance();
-      if (instance == null) {
-        continue;
-      }
-      EStructuralFeature feature = instance.eClass().getEStructuralFeature(propertyName);
-      if (feature == null) {
-        continue;
-      }
-      for (Object value : preState.preStateValues(instance, feature)) {
-        results.add(NavigationEvaluation.wrap(value, feature));
+      EStructuralFeature feature =
+          instance == null ? null : instance.eClass().getEStructuralFeature(propertyName);
+      if (feature != null) {
+        for (Object value : preState.preStateValues(instance, feature)) {
+          results.add(NavigationEvaluation.wrap(value, feature));
+        }
       }
     }
     return Value.of(results, finalType);

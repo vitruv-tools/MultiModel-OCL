@@ -47,11 +47,10 @@ class ConstraintListEvaluatorTest {
 
   @Test
   void evaluate_rejectsThreadPoolSizeLessThanOne() {
+    List<String> single = List.of("c0");
     assertThrows(
         IllegalArgumentException.class,
-        () ->
-            ConstraintListEvaluator.evaluate(
-                List.of("c0"), ConstraintListEvaluatorTest::resultFor, 0));
+        () -> ConstraintListEvaluator.evaluate(single, ConstraintListEvaluatorTest::resultFor, 0));
   }
 
   @Test
@@ -111,7 +110,7 @@ class ConstraintListEvaluatorTest {
    * would deadlock and this test would time out.
    */
   @Test
-  void evaluate_actuallyRunsTasksConcurrently() throws Exception {
+  void evaluate_actuallyRunsTasksConcurrently() {
     int poolSize = 6;
     List<String> constraints = IntStream.range(0, poolSize).mapToObj(i -> "c" + i).toList();
     CyclicBarrier barrier = new CyclicBarrier(poolSize);

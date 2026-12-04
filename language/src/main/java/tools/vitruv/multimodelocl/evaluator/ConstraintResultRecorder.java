@@ -60,7 +60,7 @@ final class ConstraintResultRecorder {
    * <p>"No value" violates the constraint as in OCL♯, which checks {@code e = true} for a body
    * {@code e} (Steimann et al., Meet OCL♯, Fig. 8): {@code [] = [true]} is {@code false}.
    */
-  void record(
+  void recordResult(
       Value result,
       List<OCLElement> allResults,
       EObject instance,

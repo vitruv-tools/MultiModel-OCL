@@ -414,17 +414,17 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
         // but this keeps the loop correct regardless of what a future invariant body might touch.
         symbolTable.enterScope(instanceScope);
         Value invResult = visit(inv);
-        resultRecorder.record(invResult, allResults, instance, inv.annotationCS());
+        resultRecorder.recordResult(invResult, allResults, instance, inv.annotationCS());
       }
       for (MultiModelOCLParser.PreCSContext pre : preconditions) {
         symbolTable.enterScope(instanceScope);
         Value preResult = visit(pre);
-        resultRecorder.record(preResult, allResults, instance, pre.annotationCS());
+        resultRecorder.recordResult(preResult, allResults, instance, pre.annotationCS());
       }
       for (MultiModelOCLParser.PostCSContext post : postconditions) {
         symbolTable.enterScope(instanceScope);
         Value postResult = visit(post);
-        resultRecorder.record(postResult, allResults, instance, post.annotationCS());
+        resultRecorder.recordResult(postResult, allResults, instance, post.annotationCS());
       }
 
       exitScope(instanceScope);
@@ -632,37 +632,37 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   /** Evaluates {@code isEmpty()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitIsEmptyOp(MultiModelOCLParser.IsEmptyOpContext ctx) {
-    return collections.isEmpty(ctx);
+    return collections.isEmpty();
   }
 
   /** Evaluates {@code notEmpty()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitNotEmptyOp(MultiModelOCLParser.NotEmptyOpContext ctx) {
-    return collections.notEmpty(ctx);
+    return collections.notEmpty();
   }
 
   /** Evaluates {@code first()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitFirstOp(MultiModelOCLParser.FirstOpContext ctx) {
-    return collections.first(ctx);
+    return collections.first();
   }
 
   /** Evaluates {@code last()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitLastOp(MultiModelOCLParser.LastOpContext ctx) {
-    return collections.last(ctx);
+    return collections.last();
   }
 
   /** Evaluates {@code reverse()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitReverseOp(MultiModelOCLParser.ReverseOpContext ctx) {
-    return collections.reverse(ctx);
+    return collections.reverse();
   }
 
   /** Evaluates {@code size()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitSizeOp(MultiModelOCLParser.SizeOpContext ctx) {
-    return collections.size(ctx);
+    return collections.size();
   }
 
   // ==================== Collection Modification Operations ====================
@@ -706,7 +706,7 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   /** Evaluates {@code flatten()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitFlattenOp(MultiModelOCLParser.FlattenOpContext ctx) {
-    return collections.flatten(ctx);
+    return collections.flatten();
   }
 
   // ==================== Arithmetic Aggregation Operations ====================
@@ -714,31 +714,31 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   /** Evaluates {@code sum()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitSumOp(MultiModelOCLParser.SumOpContext ctx) {
-    return collections.sum(ctx);
+    return collections.sum();
   }
 
   /** Evaluates {@code max()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitMaxOp(MultiModelOCLParser.MaxOpContext ctx) {
-    return collections.max(ctx);
+    return collections.max();
   }
 
   /** Evaluates {@code min()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitMinOp(MultiModelOCLParser.MinOpContext ctx) {
-    return collections.min(ctx);
+    return collections.min();
   }
 
   /** Evaluates {@code avg()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitAvgOp(MultiModelOCLParser.AvgOpContext ctx) {
-    return collections.avg(ctx);
+    return collections.avg();
   }
 
   /** Evaluates {@code abs()}; see {@link NumericOperationEvaluation}. */
   @Override
   public Value visitAbsOp(MultiModelOCLParser.AbsOpContext ctx) {
-    return numerics.abs(ctx);
+    return numerics.abs();
   }
 
   /** Evaluates {@code floor()}; see {@link NumericOperationEvaluation}. */
@@ -764,7 +764,7 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   /** Evaluates {@code length()}; see {@link StringOperationEvaluation}. */
   @Override
   public Value visitLengthOp(MultiModelOCLParser.LengthOpContext ctx) {
-    return strings.length(ctx);
+    return strings.length();
   }
 
   /** Evaluates {@code concat()}; see {@link StringOperationEvaluation}. */
@@ -782,13 +782,13 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   /** Evaluates {@code toUpper()}; see {@link StringOperationEvaluation}. */
   @Override
   public Value visitToUpperOp(MultiModelOCLParser.ToUpperOpContext ctx) {
-    return strings.toUpper(ctx);
+    return strings.toUpper();
   }
 
   /** Evaluates {@code toLower()}; see {@link StringOperationEvaluation}. */
   @Override
   public Value visitToLowerOp(MultiModelOCLParser.ToLowerOpContext ctx) {
-    return strings.toLower(ctx);
+    return strings.toLower();
   }
 
   /** Evaluates {@code indexOf()}; see {@link StringOperationEvaluation}. */
@@ -2183,25 +2183,25 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   /** Evaluates {@code asSet()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitAsSetOp(MultiModelOCLParser.AsSetOpContext ctx) {
-    return collections.asSet(ctx);
+    return collections.asSet();
   }
 
   /** Evaluates {@code asBag()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitAsBagOp(MultiModelOCLParser.AsBagOpContext ctx) {
-    return collections.asBag(ctx);
+    return collections.asBag();
   }
 
   /** Evaluates {@code asSequence()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitAsSequenceOp(MultiModelOCLParser.AsSequenceOpContext ctx) {
-    return collections.asSequence(ctx);
+    return collections.asSequence();
   }
 
   /** Evaluates {@code asOrderedSet()}; see {@link CollectionOperationEvaluation}. */
   @Override
   public Value visitAsOrderedSetOp(MultiModelOCLParser.AsOrderedSetOpContext ctx) {
-    return collections.asOrderedSet(ctx);
+    return collections.asOrderedSet();
   }
 
   /** Evaluates {@code at()}; see {@link CollectionOperationEvaluation}. */
@@ -2219,7 +2219,7 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   /** Evaluates {@code characters()}; see {@link StringOperationEvaluation}. */
   @Override
   public Value visitCharactersOp(MultiModelOCLParser.CharactersOpContext ctx) {
-    return strings.characters(ctx);
+    return strings.characters();
   }
 
   /** Evaluates {@code tokenize()}; see {@link StringOperationEvaluation}. */
@@ -2237,13 +2237,13 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   /** Evaluates {@code toInteger()}; see {@link StringOperationEvaluation}. */
   @Override
   public Value visitToIntegerOp(MultiModelOCLParser.ToIntegerOpContext ctx) {
-    return strings.toInteger(ctx);
+    return strings.toInteger();
   }
 
   /** Evaluates {@code toReal()}; see {@link StringOperationEvaluation}. */
   @Override
   public Value visitToRealOp(MultiModelOCLParser.ToRealOpContext ctx) {
-    return strings.toReal(ctx);
+    return strings.toReal();
   }
 
   /** Evaluates {@code substituteAll()}; see {@link StringOperationEvaluation}. */

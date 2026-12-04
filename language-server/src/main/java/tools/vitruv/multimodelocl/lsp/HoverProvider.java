@@ -21,6 +21,7 @@ import org.eclipse.emf.ecore.EClass;
 import org.eclipse.emf.ecore.EReference;
 import org.eclipse.emf.ecore.EStructuralFeature;
 import org.eclipse.lsp4j.Diagnostic;
+import org.eclipse.lsp4j.DiagnosticSeverity;
 import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.MarkupContent;
 import org.eclipse.lsp4j.MarkupKind;
@@ -359,15 +360,21 @@ public class HoverProvider {
   private static Hover buildDiagnosticHover(List<Diagnostic> hits) {
     StringBuilder sb = new StringBuilder();
     for (Diagnostic d : hits) {
-      String icon =
-          switch (d.getSeverity()) {
-            case Error -> "$(error)";
-            case Warning -> "$(warning)";
-            default -> "$(info)";
-          };
-      sb.append(icon).append(" **").append(d.getMessage().getLeft()).append("**\n\n");
+      sb.append(severityIcon(d.getSeverity()))
+          .append(" **")
+          .append(d.getMessage().getLeft())
+          .append("**\n\n");
     }
     return hover(sb.toString().stripTrailing());
+  }
+
+  /** The codicon shown in front of a diagnostic of the given severity. */
+  private static String severityIcon(DiagnosticSeverity severity) {
+    return switch (severity) {
+      case Error -> "$(error)";
+      case Warning -> "$(warning)";
+      default -> "$(info)";
+    };
   }
 
   /** Returns true when {@code range} contains {@code cursor} (end is exclusive). */

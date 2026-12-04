@@ -246,10 +246,6 @@ public class TypeCheckVisitor extends AbstractPhaseVisitor<Type> {
       "Ordering comparison requires numeric or String types, got: ";
   private static final String ERR_BRANCH_TYPES = "Incompatible branch types: ";
   static final String ERR_UNKNOWN_OP = "Unknown operation '";
-  private static final String OP_AS_SET = "asSet";
-  private static final String OP_AS_BAG = "asBag";
-  private static final String OP_AS_SEQUENCE = "asSequence";
-  private static final String OP_AS_ORDERED_SET = "asOrderedSet";
   static final String ERR_OP_DOES_NOT_EXIST = "' — this operation does not exist";
 
   @Override
@@ -809,19 +805,21 @@ public class TypeCheckVisitor extends AbstractPhaseVisitor<Type> {
     visit(ctx.right);
 
     String op = ctx.op.getText();
-    String hint =
-        switch (op) {
-          case "<>" -> " — did you mean `!=`? (OCL standard `<>` is not supported)";
-          case "><" -> " — did you mean `!=` or a comparison?";
-          case "+-" -> " — use `+` or `-` as separate operators";
-          case "-+" -> " — use `-` or `+` as separate operators";
-          default -> "";
-        };
-
-    reportError(ctx.op, "Invalid operator `" + op + "`" + hint);
+    reportError(ctx.op, "Invalid operator `" + op + "`" + invalidOperatorHint(op));
 
     nodeTypes.put(ctx, Type.ERROR);
     return Type.ERROR;
+  }
+
+  /** A hint on what the invalid operator {@code op} was probably meant to be, or "". */
+  private static String invalidOperatorHint(String op) {
+    return switch (op) {
+      case "<>" -> " — did you mean `!=`? (OCL standard `<>` is not supported)";
+      case "><" -> " — did you mean `!=` or a comparison?";
+      case "+-" -> " — use `+` or `-` as separate operators";
+      case "-+" -> " — use `-` or `+` as separate operators";
+      default -> "";
+    };
   }
 
   @Override
@@ -1533,51 +1531,52 @@ public class TypeCheckVisitor extends AbstractPhaseVisitor<Type> {
         return Type.ERROR;
       }
 
-      EClass eClass = elemType.getEClass();
-      EStructuralFeature feature = eClass.getEStructuralFeature(propName);
-
-      if (feature == null) {
-        feature = FeatureTypeMapper.findFeatureInSubtypes(eClass, propName);
-        if (feature == null) {
-          reportError(propertyNameToken, unknownPropertyMessage(propName, eClass));
-          return Type.ERROR;
-        }
-      }
-
-      Type featureType = FeatureTypeMapper.featureType(feature);
-
-      // Combine the receiver's Ctype with the navigated feature's own Ctype (OCL#, Sect. 4.4.4:
-      // "e.p" combines receiver and feature multiplicity via ω ∨ ω' for orderedness). A
-      // single-valued feature contributes no ordering/duplication of its own (neutral element:
-      // ordered=false, unique=true).
-      boolean featureOrdered = feature.isMany() && feature.isOrdered();
-      boolean featureUnique = !feature.isMany() || feature.isUnique();
-      boolean resultOrdered = receiverType.isOrdered() || featureOrdered;
-      // Uniqueness is combined conservatively (AND): duplicates across different receiver
-      // elements (or within a non-unique feature) can only be ruled out if neither side allows
-      // them.
-      boolean resultUnique = receiverType.isUnique() && featureUnique;
-      return Type.collectionKindFor(resultUnique, resultOrdered, featureType.getElementType());
+      EStructuralFeature feature = findFeature(elemType.getEClass(), propName, propertyNameToken);
+      return feature == null ? Type.ERROR : collectedFeatureType(receiverType, feature);
     }
 
     // Singleton property access
     if (receiverType.isMetaclassType()) {
-      EClass eClass = receiverType.getEClass();
-      EStructuralFeature feature = eClass.getEStructuralFeature(propName);
-
-      if (feature == null) {
-        feature = FeatureTypeMapper.findFeatureInSubtypes(eClass, propName);
-        if (feature == null) {
-          reportError(propertyNameToken, unknownPropertyMessage(propName, eClass));
-          return Type.ERROR;
-        }
-      }
-
-      return FeatureTypeMapper.featureType(feature);
+      EStructuralFeature feature =
+          findFeature(receiverType.getEClass(), propName, propertyNameToken);
+      return feature == null ? Type.ERROR : FeatureTypeMapper.featureType(feature);
     }
 
     reportError(propertyNameToken, "Cannot access property on " + receiverType);
     return Type.ERROR;
+  }
+
+  /**
+   * The feature {@code propName} of {@code eClass} or of one of its subtypes, or {@code null} after
+   * reporting it as unknown.
+   */
+  private EStructuralFeature findFeature(EClass eClass, String propName, Token propertyNameToken) {
+    EStructuralFeature feature = eClass.getEStructuralFeature(propName);
+    if (feature == null) {
+      feature = FeatureTypeMapper.findFeatureInSubtypes(eClass, propName);
+    }
+    if (feature == null) {
+      reportError(propertyNameToken, unknownPropertyMessage(propName, eClass));
+    }
+    return feature;
+  }
+
+  /**
+   * The type of navigating {@code feature} over the collection {@code receiverType} (implicit
+   * collect). Combines the receiver's Ctype with the navigated feature's own Ctype (OCL#, Sect.
+   * 4.4.4: "e.p" combines receiver and feature multiplicity via ω ∨ ω' for orderedness). A
+   * single-valued feature contributes no ordering/duplication of its own (neutral element:
+   * ordered=false, unique=true). Uniqueness is combined conservatively (AND): duplicates across
+   * different receiver elements (or within a non-unique feature) can only be ruled out if neither
+   * side allows them.
+   */
+  private static Type collectedFeatureType(Type receiverType, EStructuralFeature feature) {
+    boolean featureOrdered = feature.isMany() && feature.isOrdered();
+    boolean featureUnique = !feature.isMany() || feature.isUnique();
+    boolean resultOrdered = receiverType.isOrdered() || featureOrdered;
+    boolean resultUnique = receiverType.isUnique() && featureUnique;
+    Type featureType = FeatureTypeMapper.featureType(feature);
+    return Type.collectionKindFor(resultUnique, resultOrdered, featureType.getElementType());
   }
 
   static String unknownPropertyMessage(String propName, EClass eClass) {

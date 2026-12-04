@@ -193,11 +193,11 @@ class OCLAsTypeTest extends DummyTestSpecification {
   @Test
   void testSpacecraftAsTypeSpacecraft() {
     String constraint =
-"""
-context spaceMission::Spacecraft inv asTypeSpacecraft:
-  spaceMission::Spacecraft.allInstances().oclAsType(spaceMission::Spacecraft).size()
-    == spaceMission::Spacecraft.allInstances().size()
-""";
+        """
+        context spaceMission::Spacecraft inv asTypeSpacecraft:
+          spaceMission::Spacecraft.allInstances().oclAsType(spaceMission::Spacecraft).size()
+            == spaceMission::Spacecraft.allInstances().size()
+        """;
 
     ConstraintResult result =
         MultiModelOclEngine.forFiles(
@@ -217,13 +217,13 @@ context spaceMission::Spacecraft inv asTypeSpacecraft:
   @Test
   void testSelectThenAsTypeInMetamodel() {
     String constraint =
-"""
-context spaceMission::Spacecraft inv selectThenAsType:
-  spaceMission::Spacecraft.allInstances()
-    .select(sc | sc.oclIsKindOf(spaceMission::Spacecraft))
-    .oclAsType(spaceMission::Spacecraft)
-    .size() > 0
-""";
+        """
+        context spaceMission::Spacecraft inv selectThenAsType:
+          spaceMission::Spacecraft.allInstances()
+            .select(sc | sc.oclIsKindOf(spaceMission::Spacecraft))
+            .oclAsType(spaceMission::Spacecraft)
+            .size() > 0
+        """;
 
     ConstraintResult result =
         MultiModelOclEngine.forFiles(

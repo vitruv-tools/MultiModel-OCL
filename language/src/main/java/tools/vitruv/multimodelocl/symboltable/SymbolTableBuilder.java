@@ -221,62 +221,11 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
    */
   @Override
   public Void visitClassifierContextCS(MultiModelOCLParser.ClassifierContextCSContext ctx) {
-    // Resolve context type (qualified or unqualified name)
-    Type contextType;
-    if (ctx.contextTypeListCS() != null) {
-      // Context list {A, B} (#34): self is of the union type of the listed classes
-      ContextTypes.Resolution resolution = ContextTypes.resolve(ctx, symbolTable);
-      for (ContextTypes.Problem problem : resolution.problems()) {
-        errors.add(problem.token(), problem.message(), ErrorSeverity.ERROR, PHASE_TAG);
-      }
-      if (resolution.type() == null) {
-        return null;
-      }
-      contextType = resolution.type();
-    } else if (ctx.metamodel != null && ctx.className != null) {
-      // Qualified: metamodel::ClassName
-      String qualifiedName = ctx.metamodel.getText() + "::" + ctx.className.getText();
-      contextType = symbolTable.lookupType(qualifiedName);
-    } else if (ctx.contextName != null) {
-      // Unqualified: ClassName
-      contextType = symbolTable.lookupType(ctx.contextName.getText());
-    } else {
-      errors.add(
-          ctx.getStart().getLine(),
-          ctx.getStart().getCharPositionInLine(),
-          "Invalid context declaration",
-          ErrorSeverity.ERROR,
-          PHASE_TAG);
-      return null;
-    }
-
+    Type contextType = lookupContextType(ctx);
     if (contextType == null) {
-      if (ctx.metamodel != null && ctx.className != null) {
-        String mmName = ctx.metamodel.getText();
-        String clsName = ctx.className.getText();
-        if (!specification.getAvailableMetamodels().contains(mmName)) {
-          errors.add(
-              ctx.metamodel, "Unknown metamodel '" + mmName + "'", ErrorSeverity.ERROR, PHASE_TAG);
-        } else {
-          errors.add(
-              ctx.className,
-              "Unknown class '" + clsName + "' in metamodel '" + mmName + "'",
-              ErrorSeverity.ERROR,
-              PHASE_TAG);
-        }
-      } else if (ctx.contextName != null) {
-        String ambiguity = symbolTable.ambiguityOf(ctx.contextName.getText());
-        errors.add(
-            ctx.contextName,
-            ambiguity != null
-                ? ambiguity
-                : "Unknown context type '" + ctx.contextName.getText() + "'",
-            ErrorSeverity.ERROR,
-            PHASE_TAG);
-      }
+      reportUnknownContextType(ctx);
       return null;
     }
-
     if (contextType.isEnumType()) {
       errors.add(
           ctx.getStart().getLine(),
@@ -293,11 +242,88 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
     Scope contextScope = new LocalScope(symbolTable.getCurrentScope());
     symbolTable.enterScope(contextScope);
     symbolTable.defineVariable(new VariableSymbol("self", contextType, contextScope, false));
+    defineOperationVariables(ctx, contextScope);
 
-    // Operation-context params (context Type::operation(name: Type, ...)) and the return value
-    // 'result' are type-checked as ordinary variables in pre/post bodies. MultiModelOCL does not
-    // invoke operations, so at evaluation time they are bound to an empty value — see
-    // EvaluationVisitor.
+    // Annotate parse tree node with scope for Pass 2 variable lookup
+    scopeAnnotator.annotate(ctx, contextScope);
+
+    try {
+      // Visit all invariants/preconditions/postconditions to collect nested let/iterator variables
+      ctx.invCS().forEach(this::visit);
+      ctx.preCS().forEach(this::visit);
+      ctx.postCS().forEach(this::visit);
+      return null;
+    } finally {
+      symbolTable.exitScope();
+    }
+  }
+
+  /**
+   * The type of the context declaration {@code ctx} (a context list, a qualified or an unqualified
+   * name), or {@code null} if it cannot be resolved. Reports the problems of a context list and an
+   * invalid declaration; an unknown name is reported by {@link #reportUnknownContextType}.
+   */
+  private Type lookupContextType(MultiModelOCLParser.ClassifierContextCSContext ctx) {
+    if (ctx.contextTypeListCS() != null) {
+      // Context list {A, B} (#34): self is of the union type of the listed classes
+      ContextTypes.Resolution resolution = ContextTypes.resolve(ctx, symbolTable);
+      for (ContextTypes.Problem problem : resolution.problems()) {
+        errors.add(problem.token(), problem.message(), ErrorSeverity.ERROR, PHASE_TAG);
+      }
+      return resolution.type();
+    }
+    if (ctx.metamodel != null && ctx.className != null) {
+      // Qualified: metamodel::ClassName
+      return symbolTable.lookupType(ctx.metamodel.getText() + "::" + ctx.className.getText());
+    }
+    if (ctx.contextName != null) {
+      // Unqualified: ClassName
+      return symbolTable.lookupType(ctx.contextName.getText());
+    }
+    errors.add(
+        ctx.getStart().getLine(),
+        ctx.getStart().getCharPositionInLine(),
+        "Invalid context declaration",
+        ErrorSeverity.ERROR,
+        PHASE_TAG);
+    return null;
+  }
+
+  /** Reports the unknown metamodel, class or (ambiguous) name of the context declaration. */
+  private void reportUnknownContextType(MultiModelOCLParser.ClassifierContextCSContext ctx) {
+    if (ctx.contextTypeListCS() != null) {
+      return; // reported with the context list
+    }
+    if (ctx.metamodel != null && ctx.className != null) {
+      String mmName = ctx.metamodel.getText();
+      if (!specification.getAvailableMetamodels().contains(mmName)) {
+        errors.add(
+            ctx.metamodel, "Unknown metamodel '" + mmName + "'", ErrorSeverity.ERROR, PHASE_TAG);
+      } else {
+        errors.add(
+            ctx.className,
+            "Unknown class '" + ctx.className.getText() + "' in metamodel '" + mmName + "'",
+            ErrorSeverity.ERROR,
+            PHASE_TAG);
+      }
+    } else if (ctx.contextName != null) {
+      String ambiguity = symbolTable.ambiguityOf(ctx.contextName.getText());
+      String message =
+          ambiguity != null
+              ? ambiguity
+              : "Unknown context type '" + ctx.contextName.getText() + "'";
+      errors.add(ctx.contextName, message, ErrorSeverity.ERROR, PHASE_TAG);
+    }
+  }
+
+  /**
+   * Defines the parameters of an operation context ({@code context Type::operation(name: Type,
+   * ...)}) and its return value {@code result}. They are type-checked as ordinary variables in
+   * pre/post bodies; MultiModelOCL does not invoke operations, so at evaluation time they are bound
+   * to an empty value — see EvaluationVisitor.
+   */
+  private void defineOperationVariables(
+      MultiModelOCLParser.ClassifierContextCSContext ctx, Scope contextScope) {
     if (ctx.operationParamListCS() != null) {
       for (MultiModelOCLParser.OperationParamCSContext param :
           ctx.operationParamListCS().operationParamCS()) {
@@ -309,25 +335,6 @@ public class SymbolTableBuilder extends AbstractPhaseVisitor<Void> {
     if (ctx.returnType != null) {
       Type returnType = typeExpressions.resolve(ctx.returnType);
       symbolTable.defineVariable(new VariableSymbol("result", returnType, contextScope, false));
-    }
-
-    // Annotate parse tree node with scope for Pass 2 variable lookup
-    scopeAnnotator.annotate(ctx, contextScope);
-
-    try {
-      // Visit all invariants/preconditions/postconditions to collect nested let/iterator variables
-      for (MultiModelOCLParser.InvCSContext inv : ctx.invCS()) {
-        visit(inv);
-      }
-      for (MultiModelOCLParser.PreCSContext pre : ctx.preCS()) {
-        visit(pre);
-      }
-      for (MultiModelOCLParser.PostCSContext post : ctx.postCS()) {
-        visit(post);
-      }
-      return null;
-    } finally {
-      symbolTable.exitScope();
     }
   }
 

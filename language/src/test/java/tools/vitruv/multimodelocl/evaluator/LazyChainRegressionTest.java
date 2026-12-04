@@ -148,14 +148,16 @@ class LazyChainRegressionTest extends DummyTestSpecification {
   @Test
   void collectNestedOverALazySelectReceiverPreservesPerElementStructure() {
     Value result = compile("Set{1,2,3}.select(x | x > 1).collectNested(x | x * 2).size()");
-    assertSingleInt(result, 2); // collectNested does not flatten - one NestedCollection per {2,3}
+    assertSingleInt(
+        result,
+        2); // collectNested does not flatten: one nested collection per kept element (2 and 3)
   }
 
   @Test
   void iterateOverALazySelectReceiverAccumulatesCorrectly() {
     Value result =
         compile("Set{1,2,3,4}.select(x | x > 1).iterate(x; acc : Integer = 0 | acc + x)");
-    assertSingleInt(result, 9); // select() leaves {2,3,4}
+    assertSingleInt(result, 9); // select keeps 2, 3 and 4
   }
 
   // ── Regression coverage for `let` expressions whose declarations/body drain an outer,

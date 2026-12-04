@@ -91,8 +91,7 @@ class CompileFailureTest {
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("snapshotCases")
-  void compileFailuresMatchSnapshot(String name, String constraint, List<String> expected)
-      throws IOException {
+  void compileFailuresMatchSnapshot(String name, String constraint, List<String> expected) {
     List<String> actual = new ArrayList<>();
 
     MultiModelOCLCompiler compiler = new MultiModelOCLCompiler(metamodels, null);

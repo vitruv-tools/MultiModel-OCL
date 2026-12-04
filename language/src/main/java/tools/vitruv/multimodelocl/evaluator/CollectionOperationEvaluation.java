@@ -154,10 +154,9 @@ final class CollectionOperationEvaluation {
    *
    * <p><b>Example:</b> {@code Bag{1,2,3}.size()} → {@code 3}
    *
-   * @param ctx The size operation node
    * @return A singleton integer value
    */
-  Value size(MultiModelOCLParser.SizeOpContext ctx) {
+  Value size() {
     Value receiver = context.receiver();
     return Value.intValue(receiver.size());
   }
@@ -169,10 +168,9 @@ final class CollectionOperationEvaluation {
    *
    * <p><b>Example:</b> {@code Bag{}.isEmpty()} → {@code true}
    *
-   * @param ctx The isEmpty operation node
    * @return A singleton boolean value
    */
-  Value isEmpty(MultiModelOCLParser.IsEmptyOpContext ctx) {
+  Value isEmpty() {
     Value receiver = context.receiver();
     return Value.boolValue(receiver.isEmpty());
   }
@@ -184,10 +182,9 @@ final class CollectionOperationEvaluation {
    *
    * <p><b>Example:</b> {@code Bag{1}.notEmpty()} → {@code true}
    *
-   * @param ctx The notEmpty operation node
    * @return A singleton boolean value
    */
-  Value notEmpty(MultiModelOCLParser.NotEmptyOpContext ctx) {
+  Value notEmpty() {
     Value receiver = context.receiver();
     return Value.boolValue(!receiver.isEmpty());
   }
@@ -199,10 +196,9 @@ final class CollectionOperationEvaluation {
    *
    * <p><b>Example:</b> {@code Sequence{1,2,3}.first()} → {@code 1}
    *
-   * @param ctx The first operation node
    * @return A singleton containing the first element, or empty
    */
-  Value first(MultiModelOCLParser.FirstOpContext ctx) {
+  Value first() {
     // pulls one element: a lazy receiver (e.g. a select() chain) is not drained
     java.util.Iterator<OCLElement> elements = context.receiver().elementIterator();
     if (!elements.hasNext()) {
@@ -218,10 +214,9 @@ final class CollectionOperationEvaluation {
    *
    * <p><b>Example:</b> {@code Sequence{1,2,3}.last()} → {@code 3}
    *
-   * @param ctx The last operation node
    * @return A singleton containing the last element, or empty
    */
-  Value last(MultiModelOCLParser.LastOpContext ctx) {
+  Value last() {
     Value receiver = context.receiver();
     if (receiver.isEmpty()) {
       return Value.empty(Type.optional(Type.ANY));
@@ -567,10 +562,9 @@ final class CollectionOperationEvaluation {
    *
    * <p><b>Example:</b> {@code Sequence{1,2,3}.reverse()} → {@code Sequence{3,2,1}}
    *
-   * @param ctx The reverse operation node
    * @return A new collection with reversed element order
    */
-  Value reverse(MultiModelOCLParser.ReverseOpContext ctx) {
+  Value reverse() {
     Value receiver = context.receiver();
     List<OCLElement> reversed = new ArrayList<>(receiver.getElements());
     Collections.reverse(reversed);
@@ -584,10 +578,9 @@ final class CollectionOperationEvaluation {
    *
    * <p><b>Example:</b> {@code Bag{Bag{1,2}, Bag{3}}.flatten()} → {@code Bag{1,2,3}}
    *
-   * @param ctx The flatten operation node
    * @return A flattened collection
    */
-  Value flatten(MultiModelOCLParser.FlattenOpContext ctx) {
+  Value flatten() {
     Value receiver = context.receiver();
     return receiver.flatten();
   }
@@ -620,10 +613,9 @@ final class CollectionOperationEvaluation {
    *
    * <p>Example: {@code Sequence{1, 2, 2, 3}->asSet()} yields {@code Set{1, 2, 3}}
    *
-   * @param ctx the parse tree node for the {@code asSet()} operation
    * @return a {@code Set} containing the receiver's elements with duplicates removed
    */
-  Value asSet(MultiModelOCLParser.AsSetOpContext ctx) {
+  Value asSet() {
     Value receiver = context.receiver();
     List<OCLElement> elements = new ArrayList<>(receiver.getElements());
     Type elemType = receiver.getRuntimeType().getElementType();
@@ -640,10 +632,9 @@ final class CollectionOperationEvaluation {
    *
    * <p>Example: {@code Set{1, 2, 3}->asBag()} yields {@code Bag{1, 2, 3}}
    *
-   * @param ctx the parse tree node for the {@code asBag()} operation
    * @return a {@code Bag} containing all elements of the receiver, including duplicates
    */
-  Value asBag(MultiModelOCLParser.AsBagOpContext ctx) {
+  Value asBag() {
     Value receiver = context.receiver();
     List<OCLElement> elements = new ArrayList<>(receiver.getElements());
     Type elemType = receiver.getRuntimeType().getElementType();
@@ -659,11 +650,10 @@ final class CollectionOperationEvaluation {
    *
    * <p>Example: {@code Set{3, 1, 2}->asSequence()} yields {@code Sequence{3, 1, 2}}
    *
-   * @param ctx the parse tree node for the {@code asSequence()} operation
    * @return a {@code Sequence} containing all elements of the receiver in their current order,
    *     including any duplicates
    */
-  Value asSequence(MultiModelOCLParser.AsSequenceOpContext ctx) {
+  Value asSequence() {
     Value receiver = context.receiver();
     List<OCLElement> elements = new ArrayList<>(receiver.getElements());
     Type elemType = receiver.getRuntimeType().getElementType();
@@ -679,11 +669,10 @@ final class CollectionOperationEvaluation {
    *
    * <p>Example: {@code Sequence{3, 1, 2, 1}->asOrderedSet()} yields {@code OrderedSet{3, 1, 2}}
    *
-   * @param ctx the parse tree node for the {@code asOrderedSet()} operation
    * @return an {@code OrderedSet} containing the receiver's elements in their original order with
    *     duplicates removed
    */
-  Value asOrderedSet(MultiModelOCLParser.AsOrderedSetOpContext ctx) {
+  Value asOrderedSet() {
     Value receiver = context.receiver();
     List<OCLElement> elements = new ArrayList<>(receiver.getElements());
     Type elemType = receiver.getRuntimeType().getElementType();
@@ -701,10 +690,9 @@ final class CollectionOperationEvaluation {
    * <p><b>Example:</b> {@code Bag{1,2,3}.sum()} → {@code 6}, {@code Set{1.5,2.5}.sum()} → {@code
    * 4.0}
    *
-   * @param ctx The sum operation node
    * @return A singleton integer or double value
    */
-  Value sum(MultiModelOCLParser.SumOpContext ctx) {
+  Value sum() {
     Value receiver = context.receiver();
     if (receiver.isEmpty()) {
       return Value.intValue(0);
@@ -736,10 +724,9 @@ final class CollectionOperationEvaluation {
    *
    * <p><b>Example:</b> {@code Bag{1,5,3}.max()} → {@code 5}
    *
-   * @param ctx The max operation node
    * @return A singleton integer value, or empty
    */
-  Value max(MultiModelOCLParser.MaxOpContext ctx) {
+  Value max() {
     Value receiver = context.receiver();
     if (receiver.isEmpty()) {
       return Value.empty(Type.INTEGER);
@@ -747,7 +734,7 @@ final class CollectionOperationEvaluation {
 
     // Unwrap nested collections/singletons to get primitive values
     List<OCLElement> elements =
-        receiver.getElements().stream().map(e -> OCLElement.unwrapNestedCollection(e)).toList();
+        receiver.getElements().stream().map(OCLElement::unwrapNestedCollection).toList();
 
     double max = Double.NEGATIVE_INFINITY;
     for (OCLElement elem : elements) {
@@ -775,10 +762,9 @@ final class CollectionOperationEvaluation {
    *
    * <p><b>Example:</b> {@code Bag{1,5,3}.min()} → {@code 1}
    *
-   * @param ctx The min operation node
    * @return A singleton integer value, or empty
    */
-  Value min(MultiModelOCLParser.MinOpContext ctx) {
+  Value min() {
     Value receiver = context.receiver();
     if (receiver.isEmpty()) {
       return Value.empty(Type.INTEGER);
@@ -786,7 +772,7 @@ final class CollectionOperationEvaluation {
 
     // Unwrap nested collections/singletons to get primitive values
     List<OCLElement> elements =
-        receiver.getElements().stream().map(e -> OCLElement.unwrapNestedCollection(e)).toList();
+        receiver.getElements().stream().map(OCLElement::unwrapNestedCollection).toList();
 
     double min = Double.POSITIVE_INFINITY;
     for (OCLElement elem : elements) {
@@ -815,10 +801,9 @@ final class CollectionOperationEvaluation {
    *
    * <p><b>Example:</b> {@code Sequence{1,2,3,4}.avg()} → {@code 2.5}
    *
-   * @param ctx The avg operation node
    * @return A singleton Double value, or empty if the collection is empty
    */
-  Value avg(MultiModelOCLParser.AvgOpContext ctx) {
+  Value avg() {
     Value receiver = context.receiver();
     if (receiver.isEmpty()) {
       return Value.empty(Type.DOUBLE);

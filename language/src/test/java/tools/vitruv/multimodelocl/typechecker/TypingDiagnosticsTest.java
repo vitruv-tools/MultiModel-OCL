@@ -14,6 +14,7 @@
 package tools.vitruv.multimodelocl.typechecker;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
@@ -117,6 +118,7 @@ class TypingDiagnosticsTest {
   void updateSnapshot() throws IOException {
     assumeTrue(Snapshots.updateRequested(), "snapshot update not requested");
     Snapshots.update(SNAPSHOT, COMPUTE);
+    assertTrue(Files.size(SNAPSHOT) > 0, "the snapshot was rewritten");
   }
 
   private static List<String> typeCheck(String source) {

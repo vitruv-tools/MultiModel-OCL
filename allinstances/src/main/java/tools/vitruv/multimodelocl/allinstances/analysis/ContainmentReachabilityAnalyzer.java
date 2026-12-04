@@ -182,19 +182,27 @@ public class ContainmentReachabilityAnalyzer {
     while (changed) {
       changed = false;
       for (EClass eClass : allClasses) {
-        if (result.contains(eClass)) {
-          continue;
-        }
-        for (EReference ref : eClass.getEAllContainments()) {
-          if (canHoldAny(ref, result, allClasses, subtypeMemo)) {
-            result.add(eClass);
-            changed = true;
-            break;
-          }
+        if (!result.contains(eClass) && containsAny(eClass, result, allClasses, subtypeMemo)) {
+          result.add(eClass);
+          changed = true;
         }
       }
     }
     return result;
+  }
+
+  /** Whether a containment of {@code eClass} may hold an instance of one of {@code targets}. */
+  private boolean containsAny(
+      EClass eClass,
+      Set<EClass> targets,
+      List<EClass> allClasses,
+      Map<EClass, Set<EClass>> subtypeMemo) {
+    for (EReference ref : eClass.getEAllContainments()) {
+      if (canHoldAny(ref, targets, allClasses, subtypeMemo)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

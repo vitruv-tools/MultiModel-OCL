@@ -131,7 +131,7 @@ class DataTypeEvaluationTest {
                 BigInteger.ONE,
                 new BigDecimal("0.25"),
                 'y'));
-    model = LiveModel.of(rs, List.of(resource));
+    model = LiveModel.of(List.of(resource));
   }
 
   @ParameterizedTest(name = "{0} -> {1} violations")

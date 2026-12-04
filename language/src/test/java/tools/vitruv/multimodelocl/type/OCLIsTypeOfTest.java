@@ -255,24 +255,27 @@ class OCLIsTypeOfTest extends DummyTestSpecification {
 
   static Stream<String> metamodelTypeOfSatisfiedConstraints() {
     return Stream.of(
-"""
-context spaceMission::Spacecraft inv typeOfSpacecraft:
-  spaceMission::Spacecraft.allInstances().oclIsTypeOf(spaceMission::Spacecraft).forAll(b | b)
-""",
-"""
-context satelliteSystem::Satellite inv typeOfSatellite:
-  satelliteSystem::Satellite.allInstances().oclIsTypeOf(satelliteSystem::Satellite).forAll(b | b)
-""");
+        """
+        context spaceMission::Spacecraft inv typeOfSpacecraft:
+          spaceMission::Spacecraft.allInstances().oclIsTypeOf(spaceMission::Spacecraft)
+              .forAll(b | b)
+        """,
+        """
+        context satelliteSystem::Satellite inv typeOfSatellite:
+          satelliteSystem::Satellite.allInstances().oclIsTypeOf(satelliteSystem::Satellite)
+              .forAll(b | b)
+        """);
   }
 
   /** Spacecraft is NOT exactly of type Satellite → constraint fails. */
   @Test
   void testSpacecraftIsNotTypeOfSatellite() {
     String constraint =
-"""
-context spaceMission::Spacecraft inv typeOfSatellite:
-  spaceMission::Spacecraft.allInstances().oclIsTypeOf(satelliteSystem::Satellite).forAll(b | b)
-""";
+        """
+        context spaceMission::Spacecraft inv typeOfSatellite:
+          spaceMission::Spacecraft.allInstances().oclIsTypeOf(satelliteSystem::Satellite)
+              .forAll(b | b)
+        """;
     ConstraintResult r =
         MultiModelOclEngine.forFiles(
                 new Path[] {SPACEMISSION_ECORE, SATELLITE_ECORE},

@@ -65,7 +65,7 @@ class AmbiguousTypeNameTest {
     Resource resource = rs.createResource(URI.createURI("memory:/clash.clashA"));
     EClass clashThing = (EClass) PACKAGES.get(0).getEClassifier("ClashThing");
     resource.getContents().add(EcoreUtil.create(clashThing));
-    model = LiveModel.of(rs, List.of(resource));
+    model = LiveModel.of(List.of(resource));
   }
 
   @ParameterizedTest(name = "{0}")

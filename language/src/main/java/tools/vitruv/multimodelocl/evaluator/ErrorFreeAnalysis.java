@@ -119,33 +119,46 @@ final class ErrorFreeAnalysis {
   }
 
   private boolean computeErrorFree(ParseTree node) {
+    return !canReportErrorItself(node) && childrenAreErrorFree(node);
+  }
+
+  /** Whether evaluating {@code node} itself, apart from its children, may report an error. */
+  private boolean canReportErrorItself(ParseTree node) {
     if (node instanceof MultiModelOCLParser.AppendOpContext
         || node instanceof MultiModelOCLParser.IterateOpContext
         || node instanceof MultiModelOCLParser.MatchesOpContext
         || node instanceof MultiModelOCLParser.ClosureOpContext) {
       // matches() reports an invalid regular expression at runtime, closure() its element limit
-      return false;
+      return true;
     }
     if (isUntyped(nodeTypes.get(node))) {
-      return false;
+      return true;
     }
-    if (isComparison(node)) {
-      ParserRuleContext ctx = (ParserRuleContext) node;
-      for (ParseTree side : List.of(ctx.getChild(0), ctx.getChild(ctx.getChildCount() - 1))) {
-        Type type = staticType(side);
-        if (type == null || type.isCollection() || isUntyped(type)) {
-          return false;
-        }
+    if (isComparison(node) && hasUncomparableSide((ParserRuleContext) node)) {
+      return true;
+    }
+    if (node instanceof MultiModelOCLParser.NumberLitContext literal) {
+      return !fitsLiteral(literal.getText());
+    }
+    if (node instanceof MultiModelOCLParser.SubstringOpContext substring) {
+      // visitSubstringOp casts both bounds to IntValue
+      return !(isInteger(staticType(substring.start)) && isInteger(staticType(substring.end)));
+    }
+    return false;
+  }
+
+  /** Whether a side of the comparison {@code ctx} is untyped or a collection. */
+  private boolean hasUncomparableSide(ParserRuleContext ctx) {
+    for (ParseTree side : List.of(ctx.getChild(0), ctx.getChild(ctx.getChildCount() - 1))) {
+      Type type = staticType(side);
+      if (type == null || type.isCollection() || isUntyped(type)) {
+        return true;
       }
     }
-    if (node instanceof MultiModelOCLParser.NumberLitContext literal
-        && !fitsLiteral(literal.getText())) {
-      return false;
-    }
-    if (node instanceof MultiModelOCLParser.SubstringOpContext substring
-        && !(isInteger(staticType(substring.start)) && isInteger(staticType(substring.end)))) {
-      return false; // visitSubstringOp casts both bounds to IntValue
-    }
+    return false;
+  }
+
+  private boolean childrenAreErrorFree(ParseTree node) {
     for (int i = 0; i < node.getChildCount(); i++) {
       if (!isErrorFree(node.getChild(i))) {
         return false;

@@ -112,30 +112,8 @@ public class DocumentAnalyzer {
       tree = analysis.tree();
       nodeTypes = analysis.nodeTypes();
 
-      // Lexer and parser errors get keyword-typo suggestions; trailing input after the point where
-      // the parser stopped (always last) is reported as the analyzer words it
-      LspErrorListener errorListener = new LspErrorListener();
-      for (SyntaxError error : analysis.reportedSyntaxErrors()) {
-        if (error.kind() != SyntaxError.Kind.TRAILING_INPUT) {
-          errorListener.add(error);
-        }
-      }
-      List<Diagnostic> parserDiags = errorListener.getDiagnostics();
-      diagnostics.addAll(parserDiags);
-      for (SyntaxError error : analysis.reportedSyntaxErrors()) {
-        if (error.kind() == SyntaxError.Kind.TRAILING_INPUT) {
-          diagnostics.add(toDiagnostic(error));
-        }
-      }
-
-      // A crashed pass: the diagnostics below are incomplete. One internal-error diagnostic per
-      // document is enough.
-      for (OclAnalysis.PassCrash crash : analysis.crashes()) {
-        LOG.log(Level.WARNING, "[OCL-LS] " + crash.pass() + " crashed", crash.exception());
-      }
-      analysis.crashes().stream()
-          .findFirst()
-          .ifPresent(crash -> diagnostics.add(internalError(crash.pass(), crash.exception())));
+      List<Diagnostic> parserDiags = addSyntaxDiagnostics(analysis, diagnostics);
+      addCrashDiagnostic(analysis, diagnostics);
 
       // -----------------------------------------------------------------------
       // Convert the passes' errors to LSP Diagnostics. Pass errors inside invariants that ANTLR's
@@ -145,29 +123,10 @@ public class DocumentAnalyzer {
       // -----------------------------------------------------------------------
       List<int[]> orphanedRanges = findOrphanedInvRanges(tree, parserDiags);
       for (CompileError error : analysis.errors()) {
-        int errLine = Math.max(0, error.getLine() - 1); // 0-based
-        boolean orphaned = false;
-        for (int[] r : orphanedRanges) {
-          if (errLine >= r[0] && errLine <= r[1]) {
-            orphaned = true;
-            break;
-          }
+        // 0-based line
+        if (!isInAnyRange(Math.max(0, error.getLine() - 1), orphanedRanges)) {
+          diagnostics.add(logged(toDiagnostic(error)));
         }
-        if (orphaned) {
-          continue;
-        }
-
-        Diagnostic d = toDiagnostic(error);
-        diagnostics.add(d);
-        LOG.fine(
-            () ->
-                String.format(
-                    "[OCL-LS] DIAG type-checker  L%d:C%d → L%d:C%d  %s",
-                    d.getRange().getStart().getLine(),
-                    d.getRange().getStart().getCharacter(),
-                    d.getRange().getEnd().getLine(),
-                    d.getRange().getEnd().getCharacter(),
-                    d.getMessage().getLeft()));
       }
 
     } catch (Exception e) {
@@ -177,6 +136,68 @@ public class DocumentAnalyzer {
     }
 
     return new DocumentAnalysis(tree, nodeTypes, diagnostics);
+  }
+
+  /**
+   * Adds the lexer and parser errors to {@code diagnostics}: those of the parser with keyword-typo
+   * suggestions, then trailing input after the point where the parser stopped (always last) as the
+   * analyzer words it.
+   *
+   * @return the diagnostics of the lexer and parser errors other than trailing input
+   */
+  private static List<Diagnostic> addSyntaxDiagnostics(
+      OclAnalysis analysis, List<Diagnostic> diagnostics) {
+    LspErrorListener errorListener = new LspErrorListener();
+    for (SyntaxError error : analysis.reportedSyntaxErrors()) {
+      if (error.kind() != SyntaxError.Kind.TRAILING_INPUT) {
+        errorListener.add(error);
+      }
+    }
+    List<Diagnostic> parserDiags = errorListener.getDiagnostics();
+    diagnostics.addAll(parserDiags);
+    for (SyntaxError error : analysis.reportedSyntaxErrors()) {
+      if (error.kind() == SyntaxError.Kind.TRAILING_INPUT) {
+        diagnostics.add(toDiagnostic(error));
+      }
+    }
+    return parserDiags;
+  }
+
+  /**
+   * Logs every crashed pass and adds one internal-error diagnostic for the first: the other
+   * diagnostics are then incomplete, and one such diagnostic per document is enough.
+   */
+  private static void addCrashDiagnostic(OclAnalysis analysis, List<Diagnostic> diagnostics) {
+    for (OclAnalysis.PassCrash crash : analysis.crashes()) {
+      LOG.log(Level.WARNING, crash.exception(), () -> "[OCL-LS] " + crash.pass() + " crashed");
+    }
+    analysis.crashes().stream()
+        .findFirst()
+        .ifPresent(crash -> diagnostics.add(internalError(crash.pass(), crash.exception())));
+  }
+
+  /** Whether {@code line} lies in one of the inclusive line ranges {@code ranges}. */
+  private static boolean isInAnyRange(int line, List<int[]> ranges) {
+    for (int[] r : ranges) {
+      if (line >= r[0] && line <= r[1]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** {@code d}, logged at level FINE. */
+  private static Diagnostic logged(Diagnostic d) {
+    LOG.fine(
+        () ->
+            String.format(
+                "[OCL-LS] DIAG type-checker  L%d:C%d → L%d:C%d  %s",
+                d.getRange().getStart().getLine(),
+                d.getRange().getStart().getCharacter(),
+                d.getRange().getEnd().getLine(),
+                d.getRange().getEnd().getCharacter(),
+                d.getMessage().getLeft()));
+    return d;
   }
 
   /**

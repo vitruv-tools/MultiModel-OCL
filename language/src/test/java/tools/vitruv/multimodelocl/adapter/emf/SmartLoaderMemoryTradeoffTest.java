@@ -147,23 +147,22 @@ class SmartLoaderMemoryTradeoffTest {
     assertFalse(union.hasErrors(), "union load failed: " + union.fileErrors);
     long unionElementCount = countLoadedElements(union.wrapper);
 
-    System.out.println(
-        String.format(
-            java.util.Locale.ROOT,
-            """
-            === SmartLoader memory tradeoff: structural element counts (10 unrelated metamodels) ===
-            old design  - per-constraint transient wrapper, held one at a time:
-              max single-constraint wrapper size : %d elements  (this is the old approach's peak)
-              sum across all %d constraints       : %d elements  (never resident simultaneously)
-            new design  - one union wrapper, held for the whole (parallel) batch run:
-              union wrapper size                 : %d elements
-            union / max-single ratio             : %.2fx
-            """,
-            maxSingleConstraintElementCount,
-            HETEROGENEOUS_CONSTRAINTS.size(),
-            sumOfIndependentSingleConstraintElementCounts,
-            unionElementCount,
-            (double) unionElementCount / maxSingleConstraintElementCount));
+    System.out.printf(
+        java.util.Locale.ROOT,
+        """
+        === SmartLoader memory tradeoff: structural element counts (10 unrelated metamodels) ===
+        old design  - per-constraint transient wrapper, held one at a time:
+          max single-constraint wrapper size : %d elements  (this is the old approach's peak)
+          sum across all %d constraints       : %d elements  (never resident simultaneously)
+        new design  - one union wrapper, held for the whole (parallel) batch run:
+          union wrapper size                 : %d elements
+        union / max-single ratio             : %.2fx
+        """,
+        maxSingleConstraintElementCount,
+        HETEROGENEOUS_CONSTRAINTS.size(),
+        sumOfIndependentSingleConstraintElementCounts,
+        unionElementCount,
+        (double) unionElementCount / maxSingleConstraintElementCount);
 
     assertTrue(
         unionElementCount > maxSingleConstraintElementCount,
@@ -198,17 +197,16 @@ class SmartLoaderMemoryTradeoffTest {
     long unionDelta = afterUnion - beforeUnion;
     assertTrue(countLoadedElements(union.wrapper) > 0);
 
-    System.out.println(
-        String.format(
-            java.util.Locale.ROOT,
-            """
-            === SmartLoader memory tradeoff: JVM heap delta (best-effort, noisy - see class doc) ===
-            single-constraint wrapper heap delta : %,d bytes
-            union wrapper heap delta             : %,d bytes
-            (Not OS-level Peak RSS; System.gc() is only a hint. Reported for documentation, not
-            asserted on - GC/JIT timing makes byte-level thresholds unreliable in CI.)
-            """,
-            singleDelta,
-            unionDelta));
+    System.out.printf(
+        java.util.Locale.ROOT,
+        """
+        === SmartLoader memory tradeoff: JVM heap delta (best-effort, noisy - see class doc) ===
+        single-constraint wrapper heap delta : %,d bytes
+        union wrapper heap delta             : %,d bytes
+        (Not OS-level Peak RSS; System.gc() is only a hint. Reported for documentation, not
+        asserted on - GC/JIT timing makes byte-level thresholds unreliable in CI.)
+        """,
+        singleDelta,
+        unionDelta);
   }
 }

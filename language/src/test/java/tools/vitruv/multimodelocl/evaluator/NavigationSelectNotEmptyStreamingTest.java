@@ -14,6 +14,7 @@
 package tools.vitruv.multimodelocl.evaluator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.AbstractList;
@@ -280,13 +281,30 @@ class NavigationSelectNotEmptyStreamingTest {
     // per invariant per instance. Here: exactly one instance, one invariant.
     assertEquals(1, result.size(), "Expected exactly one invariant result");
     Boolean bool = result.getElements().get(0).tryGetBool();
-    assertTrue(bool != null, "Expected a boolean invariant result");
+    assertNotNull(bool, "Expected a boolean invariant result");
     return bool;
   }
 
   private static final String CONSTRAINT =
       "context dummy::Container inv: self.liste.select(x | x > 2).notEmpty()";
 
+  /**
+   * Verified via stack-trace instrumentation (not guessed) after the navigateOne() streaming fix
+   * and the nodeTypes key-mismatch fix (which removed a spurious LazyOperations#dedupe layer - see
+   * class javadoc), the count is 2, not the naively expected 1, from two independent, one-element
+   * lookahead layers each contributing exactly one extra pull: pull #1 (index 0, the actual match):
+   * NavigationEvaluation.SkipNullMappingIterator's constructor runs its own advance() the moment
+   * FlatMapIterator first expands the {self} receiver element, to have hasNext() answerable without
+   * a further pull. pull #2 (index 1, never consumed downstream): when FlatMapIterator#next()
+   * extracts index 0's already-cached value, SkipNullMappingIterator#next() immediately prefetches
+   * the NEXT raw element (its own advance()) to keep its own hasNext() cheap - mirroring
+   * LazyOperations.FilterIterator's identical one-ahead lookahead pattern used elsewhere in this
+   * codebase (see isUnique()/one()'s consumption-counting tests for the same +1). Before the
+   * nodeTypes fix this was 3: the wrongly-applied dedupe() added its own FilterIterator wrapping
+   * FlatMapIterator, contributing a THIRD, independent one-ahead lookahead pull (verified via a
+   * stack trace showing LazyOperations.lambda$filterStateful$1 in the call chain). Removing the
+   * spurious dedupe layer removed that third pull, dropping from 3 to 2.
+   */
   @Test
   void earlyMatchPullsOnlyTwoElementsInsteadOfAllTenThousand() {
     CountingIntFeatureList liste = new CountingIntFeatureList(10_000, 0); // match at index 0
@@ -295,22 +313,6 @@ class NavigationSelectNotEmptyStreamingTest {
     boolean result = evaluateNotEmptyResult(CONSTRAINT, wrapperFor(instance));
 
     assertTrue(result, "Expected notEmpty() == true (index 0 satisfies x > 2)");
-    // Verified via stack-trace instrumentation (not guessed) after the navigateOne() streaming fix
-    // and the nodeTypes key-mismatch fix (which removed a spurious LazyOperations#dedupe layer -
-    // see class javadoc), the count is 2, not the naively expected 1, from two independent,
-    // one-element lookahead layers each contributing exactly one extra pull:
-    //   pull #1 (index 0, the actual match): NavigationEvaluation.SkipNullMappingIterator's
-    //     constructor runs its own advance() the moment FlatMapIterator first expands the {self}
-    //     receiver element, to have hasNext() answerable without a further pull.
-    //   pull #2 (index 1, never consumed downstream): when FlatMapIterator#next() extracts index
-    //     0's already-cached value, SkipNullMappingIterator#next() immediately prefetches the NEXT
-    //     raw element (its own advance()) to keep its own hasNext() cheap - mirroring
-    //     LazyOperations.FilterIterator's identical one-ahead lookahead pattern used elsewhere in
-    //     this codebase (see isUnique()/one()'s consumption-counting tests for the same +1).
-    // Before the nodeTypes fix this was 3: the wrongly-applied dedupe() added its own
-    // FilterIterator wrapping FlatMapIterator, contributing a THIRD, independent one-ahead
-    // lookahead pull (verified via a stack trace showing LazyOperations.lambda$filterStateful$1 in
-    // the call chain). Removing the spurious dedupe layer removed that third pull, dropping 3 -> 2.
     assertEquals(
         2,
         liste.pullCount(),

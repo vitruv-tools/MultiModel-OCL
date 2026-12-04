@@ -13,6 +13,7 @@
 
 package tools.vitruv.multimodelocl.evaluator;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -268,8 +269,8 @@ class CorrectnessRegressionTest extends DummyTestSpecification {
 
     @Test
     void selectAndRejectAcceptBooleanCollectionBody() {
-      compile("Sequence{1, 2}.select(x | Sequence{x > 1})");
-      compile("Sequence{1, 2}.reject(x | Sequence{x > 1})");
+      assertDoesNotThrow(() -> compile("Sequence{1, 2}.select(x | Sequence{x > 1})"));
+      assertDoesNotThrow(() -> compile("Sequence{1, 2}.reject(x | Sequence{x > 1})"));
     }
   }
 

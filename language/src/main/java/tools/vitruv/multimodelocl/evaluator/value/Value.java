@@ -276,53 +276,6 @@ public class Value implements Comparable<Value> {
   }
 
   /**
-   * Whether the shared traversal has an element beyond those in {@link #pulled}. Only asks {@code
-   * hasNext()} of the source — taking the element is left to {@link
-   * SharedTraversalIterator#next()}, since a source's {@code next()} may already look ahead (e.g. a
-   * filter searching for its following match), which a mere {@code hasNext()} must not cause.
-   *
-   * @return {@code false} if the source is exhausted, in which case {@link #elements} is set
-   */
-  private boolean canPull() {
-    beginPull();
-    boolean hasMore;
-    try {
-      if (pullSource == null) {
-        // The iterator is created before pulled, so a failing start leaves no half-built state.
-        Iterator<OCLElement> source = lazySource.newIterator();
-        pulled = new ArrayList<>();
-        pullSource = source;
-      }
-      hasMore = pullSource.hasNext();
-    } catch (RuntimeException e) {
-      pullFailure = e;
-      throw e;
-    } finally {
-      pulling = false;
-    }
-    if (!hasMore) {
-      finishTraversal();
-    }
-    return hasMore;
-  }
-
-  /** Takes the next element of the shared traversal into {@link #pulled}. */
-  private OCLElement pullNext() {
-    beginPull();
-    OCLElement element;
-    try {
-      element = pullSource.next();
-    } catch (RuntimeException e) {
-      pullFailure = e;
-      throw e;
-    } finally {
-      pulling = false;
-    }
-    pulled.add(element);
-    return element;
-  }
-
-  /**
    * Starts one step of the shared traversal: rethrows an earlier failure (so a failed traversal is
    * never mistaken for a complete one) and refuses reentrant pulls. Every caller records its own
    * failure in {@link #pullFailure} and resets {@link #pulling}.
@@ -348,6 +301,53 @@ public class Value implements Comparable<Value> {
   /** Iterates the elements of a lazily-backed Value, computing each one at most once. */
   private final class SharedTraversalIterator implements Iterator<OCLElement> {
     private int index;
+
+    /**
+     * Whether the shared traversal has an element beyond those in {@code pulled}. Only asks {@code
+     * hasNext()} of the source — taking the element is left to {@link #next()}, since a source's
+     * {@code next()} may already look ahead (e.g. a filter searching for its following match),
+     * which a mere {@code hasNext()} must not cause.
+     *
+     * @return {@code false} if the source is exhausted, in which case {@code elements} is set
+     */
+    private boolean canPull() {
+      beginPull();
+      boolean hasMore;
+      try {
+        if (pullSource == null) {
+          // The iterator is created before pulled, so a failing start leaves no half-built state.
+          Iterator<OCLElement> source = lazySource.newIterator();
+          pulled = new ArrayList<>();
+          pullSource = source;
+        }
+        hasMore = pullSource.hasNext();
+      } catch (RuntimeException e) {
+        pullFailure = e;
+        throw e;
+      } finally {
+        pulling = false;
+      }
+      if (!hasMore) {
+        finishTraversal();
+      }
+      return hasMore;
+    }
+
+    /** Takes the next element of the shared traversal into {@code pulled}. */
+    private OCLElement pullNext() {
+      beginPull();
+      OCLElement element;
+      try {
+        element = pullSource.next();
+      } catch (RuntimeException e) {
+        pullFailure = e;
+        throw e;
+      } finally {
+        pulling = false;
+      }
+      pulled.add(element);
+      return element;
+    }
 
     @Override
     public boolean hasNext() {

@@ -191,7 +191,7 @@ class FeatureTypeMapperTest {
         .put("*", new XMIResourceFactoryImpl());
     Resource resource = rs.createResource(URI.createURI("memory:/holder.ftm"));
     resource.getContents().add(EcoreUtil.create((EClass) PACKAGE.getEClassifier("Holder")));
-    return LiveModel.of(rs, List.of(resource)).wrapper();
+    return LiveModel.of(List.of(resource)).wrapper();
   }
 
   @ParameterizedTest(name = "{0}")

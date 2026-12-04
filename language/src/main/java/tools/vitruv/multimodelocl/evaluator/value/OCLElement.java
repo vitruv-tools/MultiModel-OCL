@@ -610,7 +610,7 @@ public sealed interface OCLElement
   static int compareRelational(OCLElement a, OCLElement b) {
     if (a instanceof EnumValue(EEnumLiteral ea) && b instanceof EnumValue(EEnumLiteral eb)) {
       int byValue = Integer.compare(ea.getValue(), eb.getValue());
-      return byValue != 0 ? byValue : ea.getName().compareTo(eb.getName());
+      return byValue == 0 ? ea.getName().compareTo(eb.getName()) : byValue;
     }
     return compare(a, b);
   }

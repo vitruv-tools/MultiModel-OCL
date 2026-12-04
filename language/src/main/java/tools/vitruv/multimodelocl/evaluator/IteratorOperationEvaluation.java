@@ -981,7 +981,8 @@ final class IteratorOperationEvaluation {
     Iterator<OCLElement> it = receiver.elementIterator();
     while (it.hasNext()) {
       OCLElement elem = it.next();
-      if (evalInScope(iterScope, iterSymbol, iterVarType, elem, () -> evalBooleanBody(ctx.body))) {
+      if (Boolean.TRUE.equals(
+          evalInScope(iterScope, iterSymbol, iterVarType, elem, () -> evalBooleanBody(ctx.body)))) {
         return Value.boolValue(true); // short-circuit on first true result
       }
     }
@@ -1049,7 +1050,8 @@ final class IteratorOperationEvaluation {
     Iterator<OCLElement> it = receiver.elementIterator();
     while (it.hasNext()) {
       OCLElement elem = it.next();
-      if (!evalInScope(iterScope, iterSymbol, iterVarType, elem, () -> evalBooleanBody(ctx.body))) {
+      if (Boolean.FALSE.equals(
+          evalInScope(iterScope, iterSymbol, iterVarType, elem, () -> evalBooleanBody(ctx.body)))) {
         return Value.boolValue(false); // short-circuit on first false result
       }
     }

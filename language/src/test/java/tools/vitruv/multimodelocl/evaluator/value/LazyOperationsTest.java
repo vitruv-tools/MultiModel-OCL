@@ -189,7 +189,7 @@ class LazyOperationsTest {
     Iterator<OCLElement> it1 = failing.newIterator();
     boolean allPositive = true;
     while (it1.hasNext()) {
-      if (!(intOf(it1.next()) < 3)) { // fails at element 3
+      if (intOf(it1.next()) >= 3) { // fails at element 3
         allPositive = false;
         break;
       }
@@ -201,7 +201,7 @@ class LazyOperationsTest {
     Iterator<OCLElement> it2 = succeeding.newIterator();
     boolean allNonNegative = true;
     while (it2.hasNext()) {
-      if (!(intOf(it2.next()) >= 0)) {
+      if (intOf(it2.next()) < 0) {
         allNonNegative = false;
         break;
       }
@@ -374,10 +374,11 @@ class LazyOperationsTest {
     int processedCount = 0;
     int newStrategyPeakResidentElements = 0;
     while (it.hasNext()) {
-      OCLElement elem = it.next();
+      it.next();
       newStrategyPeakResidentElements = Math.max(newStrategyPeakResidentElements, 1);
       processedCount++;
-      // `elem` goes out of reach here - nothing retains it beyond this loop body, unlike the old
+      // the pulled element goes out of reach here - nothing retains it beyond this loop body,
+      // unlike the old
       // strategy's ArrayList, which keeps every one of the n/2 matches alive simultaneously.
     }
 
@@ -534,9 +535,9 @@ class LazyOperationsTest {
    * source, no extra {@code new ArrayList<>(...)}. So switching to {@code elementIterator()} does
    * not avoid a double-copy here; it is exactly the single-materialization {@code getElements()}
    * vs. {@code elementIterator()} comparison already measured as ~1% (noise-level) in the
-   * elementIterator()-fast-path investigation (see {@code ElementIteratorFastPathBenchmark}'s Case
-   * B). This test exists to make that assessment explicit and verified, not to claim a win that was
-   * not actually measured: the real, load-bearing reason to make this change was the
+   * elementIterator()-fast-path investigation (see {@code ElementIteratorFastPathBenchmarkTest}'s
+   * Case B). This test exists to make that assessment explicit and verified, not to claim a win
+   * that was not actually measured: the real, load-bearing reason to make this change was the
    * iterScope-construction-order correctness bug found and fixed alongside it (see {@code
    * EvaluationVisitor#visitCollectNestedOp} and {@code LazyChainRegressionTest}'s shadowing test),
    * not a performance win.

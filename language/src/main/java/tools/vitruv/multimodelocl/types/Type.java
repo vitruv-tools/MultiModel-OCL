@@ -175,6 +175,10 @@ public abstract class Type {
     return keepsDuplicates ? sequence(elementType) : orderedSet(elementType);
   }
 
+  private static final String BOOLEAN_NAME = "Boolean";
+  private static final String INTEGER_NAME = "Integer";
+  private static final String STRING_NAME = "String";
+
   /**
    * Maps a primitive type keyword of the grammar ({@code primitiveTypeCS}) to its type.
    *
@@ -186,10 +190,10 @@ public abstract class Type {
    */
   public static Type fromPrimitiveKeyword(String keyword) {
     return switch (keyword) {
-      case "Boolean" -> BOOLEAN;
-      case "Integer", "UnlimitedNatural" -> INTEGER;
+      case BOOLEAN_NAME -> BOOLEAN;
+      case INTEGER_NAME, "UnlimitedNatural" -> INTEGER;
       case "Real" -> DOUBLE;
-      case "String", "ID" -> STRING;
+      case STRING_NAME, "ID" -> STRING;
       case "OclAny" -> ANY;
       default -> null;
     };
@@ -206,11 +210,11 @@ public abstract class Type {
    */
   public static Type fromPrimitiveTypeName(String name) {
     return switch (name) {
-      case "Integer" -> INTEGER;
+      case INTEGER_NAME -> INTEGER;
       case "Double", "Real" -> DOUBLE;
       case "Float" -> FLOAT;
-      case "String" -> STRING;
-      case "Boolean" -> BOOLEAN;
+      case STRING_NAME -> STRING;
+      case BOOLEAN_NAME -> BOOLEAN;
       case "OclAny" -> ANY;
       default -> null;
     };
@@ -558,7 +562,7 @@ public abstract class Type {
 
     @Override
     public String getTypeName() {
-      return "Integer";
+      return INTEGER_NAME;
     }
   }
 
@@ -591,7 +595,7 @@ public abstract class Type {
 
     @Override
     public String getTypeName() {
-      return "Boolean";
+      return BOOLEAN_NAME;
     }
   }
 
@@ -686,7 +690,7 @@ public abstract class Type {
 
     @Override
     public String getTypeName() {
-      return "String";
+      return STRING_NAME;
     }
   }
 

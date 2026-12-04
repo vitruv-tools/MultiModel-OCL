@@ -1,4 +1,4 @@
-/*******************************************************************************
+/*
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -9,7 +9,7 @@
  *
  * Contributors:
  *    Max Oesterle - initial API and implementation
- *******************************************************************************/
+ */
 
 import java.nio.file.Path;
 import java.util.List;
@@ -46,6 +46,12 @@ public class Main {
     Path.of("ecore/spaceMission.ecore"), Path.of("ecore/satelliteSystem.ecore")
   };
 
+  /**
+   * Runs the three demos: project evaluation, explicit files and a constraint list.
+   *
+   * @param args unused
+   * @throws Exception if a demo fails to load its models
+   */
   public static void main(String[] args) throws Exception {
     demoProjectEvaluation();
     demoExplicitFiles();

@@ -48,7 +48,7 @@ public final class OclSourceSplitter {
    * a name which is a reserved word of the expression language ({@code inv count: ...}, a syntax
    * error) is still reported as the block's name.
    */
-  private static final Pattern IDENTIFIER = Pattern.compile("[a-zA-Z_][a-zA-Z0-9_]*");
+  private static final Pattern IDENTIFIER = Pattern.compile("[a-zA-Z_]\\w*");
 
   private static final int INV = literalType("'inv'");
   private static final int PRE = literalType("'pre'");
@@ -275,19 +275,43 @@ public final class OclSourceSplitter {
    * the annotations.
    */
   private static int severityAnnotation(List<Token> tokens, int from, int end) {
+    int i = skipParameters(tokens, from, end);
+    if (i >= end || tokens.get(i).getType() != COLON) {
+      return -1;
+    }
+    return firstSeverity(tokens, i + 1, end);
+  }
+
+  /**
+   * The index after the parameter specification in parentheses starting at {@code from}, or {@code
+   * from} if there is none there.
+   */
+  private static int skipParameters(List<Token> tokens, int from, int end) {
     int i = from;
     if (i < end && tokens.get(i).getType() == LPAREN) {
       int depth = 0;
       do {
-        int type = tokens.get(i).getType();
-        depth += type == LPAREN ? 1 : type == RPAREN ? -1 : 0;
+        depth += nestingChange(tokens.get(i).getType());
         i++;
       } while (i < end && depth > 0);
     }
-    if (i >= end || tokens.get(i).getType() != COLON) {
-      return -1;
+    return i;
+  }
+
+  /** +1 for an opening, -1 for a closing parenthesis, else 0. */
+  private static int nestingChange(int tokenType) {
+    if (tokenType == LPAREN) {
+      return 1;
     }
-    i++;
+    return tokenType == RPAREN ? -1 : 0;
+  }
+
+  /**
+   * The index of the first {@code @severity} annotation among the annotations starting at {@code
+   * from}, or -1.
+   */
+  private static int firstSeverity(List<Token> tokens, int from, int end) {
+    int i = from;
     while (i + 1 < end) {
       int type = tokens.get(i).getType();
       if (type == MultiModelOCLLexer.AT_SEVERITY

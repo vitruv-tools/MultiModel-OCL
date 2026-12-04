@@ -339,14 +339,21 @@ class MultiModelOclCliTest {
     assertTrue(out.contains("\"success\":true"), "Batch eval should succeed: " + out);
     assertFalse(out.contains("PRE/POST SKIPPED:"), "Nothing should be skipped: " + out);
     assertTrue(
-        out.matches("(?s).*\"name\":\"heavyBefore\"[^}]*\"satisfied\":true.*"),
+        resultOf(out, "heavyBefore").contains("\"satisfied\":true"),
         "pre is evaluated against the pre-state: " + out);
     assertTrue(
-        out.matches("(?s).*\"name\":\"lighterAfter\"[^}]*\"satisfied\":true.*"),
+        resultOf(out, "lighterAfter").contains("\"satisfied\":true"),
         "@pre reads the pre-state: " + out);
     assertTrue(
-        out.matches("(?s).*\"name\":\"unchanged\"[^}]*\"satisfied\":false.*"),
-        "the mass changed: " + out);
+        resultOf(out, "unchanged").contains("\"satisfied\":false"), "the mass changed: " + out);
+  }
+
+  /** The JSON object of the constraint {@code name} in {@code out}, up to its first '}'. */
+  private static String resultOf(String out, String name) {
+    int start = out.indexOf("\"name\":\"" + name + "\"");
+    assertTrue(start >= 0, "no result for " + name + ": " + out);
+    int end = out.indexOf('}', start);
+    return out.substring(start, end < 0 ? out.length() : end);
   }
 
   // ══════════════════════════════════════════════════════════════
@@ -563,10 +570,12 @@ class MultiModelOclCliTest {
     Path oclFile = tempDir.resolve("batch.ocl");
     Files.writeString(
         oclFile,
-        "context spaceMission::Spacecraft inv massPositive:\n"
-            + "  self.mass > 0\n"
-            + "context spaceMission::Spacecraft::launch() post:\n"
-            + "  self.mass@pre == self.mass\n");
+        """
+        context spaceMission::Spacecraft inv massPositive:
+          self.mass > 0
+        context spaceMission::Spacecraft::launch() post:
+          self.mass@pre == self.mass
+        """);
 
     MultiModelOclCli.main(
         new String[] {

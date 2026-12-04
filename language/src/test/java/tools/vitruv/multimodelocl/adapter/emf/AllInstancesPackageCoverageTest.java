@@ -21,9 +21,6 @@ import java.nio.file.Path;
 import java.util.List;
 import org.eclipse.emf.ecore.EClass;
 import org.eclipse.emf.ecore.EObject;
-import org.eclipse.emf.ecore.EPackage;
-import org.eclipse.emf.ecore.EReference;
-import org.eclipse.emf.ecore.EcoreFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -130,29 +127,5 @@ class AllInstancesPackageCoverageTest {
       wrapper.unloadMetamodel(base);
       other.unloadMetamodel(extension);
     }
-  }
-
-  private static EPackage pkg(String name, String nsUri) {
-    EPackage p = EcoreFactory.eINSTANCE.createEPackage();
-    p.setName(name);
-    p.setNsURI(nsUri);
-    return p;
-  }
-
-  private static EClass eClass(EPackage p, String name) {
-    EClass c = EcoreFactory.eINSTANCE.createEClass();
-    c.setName(name);
-    p.getEClassifiers().add(c);
-    return c;
-  }
-
-  private static EReference containment(EClass owner, String name, EClass type) {
-    EReference r = EcoreFactory.eINSTANCE.createEReference();
-    r.setName(name);
-    r.setEType(type);
-    r.setContainment(true);
-    r.setUpperBound(-1);
-    owner.getEStructuralFeatures().add(r);
-    return r;
   }
 }

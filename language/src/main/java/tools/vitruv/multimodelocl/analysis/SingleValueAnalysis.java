@@ -88,61 +88,34 @@ public final class SingleValueAnalysis {
   }
 
   private boolean single(ParseTree node) {
-    if (node instanceof MultiModelOCLParser.ExpCSContext e) {
-      return single(e.infixedExpCS());
-    }
-    if (node instanceof MultiModelOCLParser.PrefixedExprContext e) {
-      return single(e.prefixedExpCS());
-    }
-    if (node instanceof MultiModelOCLParser.EqualityComparisonContext
-        || node instanceof MultiModelOCLParser.InequalityComparisonContext) {
-      return true;
-    }
-    if (node instanceof MultiModelOCLParser.LessThanComparisonContext c) {
-      return bothSingle(c.left, c.right);
-    }
-    if (node instanceof MultiModelOCLParser.LessThanOrEqualComparisonContext c) {
-      return bothSingle(c.left, c.right);
-    }
-    if (node instanceof MultiModelOCLParser.GreaterThanComparisonContext c) {
-      return bothSingle(c.left, c.right);
-    }
-    if (node instanceof MultiModelOCLParser.GreaterThanOrEqualComparisonContext c) {
-      return bothSingle(c.left, c.right);
-    }
-    if (node instanceof MultiModelOCLParser.LogicalAndContext c) {
-      return bothSingle(c.left, c.right);
-    }
-    if (node instanceof MultiModelOCLParser.LogicalOrContext c) {
-      return bothSingle(c.left, c.right);
-    }
-    if (node instanceof MultiModelOCLParser.LogicalXorContext c) {
-      return bothSingle(c.left, c.right);
-    }
-    if (node instanceof MultiModelOCLParser.ImplicationContext c) {
-      return bothSingle(c.left, c.right);
-    }
-    if (node instanceof MultiModelOCLParser.AdditiveContext c) {
-      return bothSingle(c.left, c.right);
-    }
-    if (node instanceof MultiModelOCLParser.MultiplicativeContext c) {
+    return switch (node) {
+      case MultiModelOCLParser.ExpCSContext e -> single(e.infixedExpCS());
+      case MultiModelOCLParser.PrefixedExprContext e -> single(e.prefixedExpCS());
+      case MultiModelOCLParser.EqualityComparisonContext c -> true;
+      case MultiModelOCLParser.InequalityComparisonContext c -> true;
+      case MultiModelOCLParser.LessThanComparisonContext c -> bothSingle(c.left, c.right);
+      case MultiModelOCLParser.LessThanOrEqualComparisonContext c -> bothSingle(c.left, c.right);
+      case MultiModelOCLParser.GreaterThanComparisonContext c -> bothSingle(c.left, c.right);
+      case MultiModelOCLParser.GreaterThanOrEqualComparisonContext c -> bothSingle(c.left, c.right);
+      case MultiModelOCLParser.LogicalAndContext c -> bothSingle(c.left, c.right);
+      case MultiModelOCLParser.LogicalOrContext c -> bothSingle(c.left, c.right);
+      case MultiModelOCLParser.LogicalXorContext c -> bothSingle(c.left, c.right);
+      case MultiModelOCLParser.ImplicationContext c -> bothSingle(c.left, c.right);
+      case MultiModelOCLParser.AdditiveContext c -> bothSingle(c.left, c.right);
       // integer division by zero yields no value
-      return "*".equals(c.op.getText()) && bothSingle(c.left, c.right);
-    }
-    if (node instanceof MultiModelOCLParser.UnaryMinusContext minus) {
-      return single(minus.operand);
-    }
-    if (node instanceof MultiModelOCLParser.LogicalNotContext not) {
-      return single(not.operand);
-    }
-    if (node instanceof MultiModelOCLParser.PrimaryWithNavContext nav) {
-      return isGuaranteedSingleNavigation(nav);
-    }
-    if (node instanceof MultiModelOCLParser.PrefixedQualifiedContext q) {
-      List<MultiModelOCLParser.NavigationChainCSContext> chain = q.navigationChainCS();
-      return !chain.isEmpty() && isGuaranteedSingleStep(chain.get(chain.size() - 1));
-    }
-    return false;
+      case MultiModelOCLParser.MultiplicativeContext c ->
+          "*".equals(c.op.getText()) && bothSingle(c.left, c.right);
+      case MultiModelOCLParser.UnaryMinusContext minus -> single(minus.operand);
+      case MultiModelOCLParser.LogicalNotContext not -> single(not.operand);
+      case MultiModelOCLParser.PrimaryWithNavContext nav -> isGuaranteedSingleNavigation(nav);
+      case MultiModelOCLParser.PrefixedQualifiedContext q -> isGuaranteedSingleLastStep(q);
+      case null, default -> false;
+    };
+  }
+
+  private boolean isGuaranteedSingleLastStep(MultiModelOCLParser.PrefixedQualifiedContext q) {
+    List<MultiModelOCLParser.NavigationChainCSContext> chain = q.navigationChainCS();
+    return !chain.isEmpty() && isGuaranteedSingleStep(chain.get(chain.size() - 1));
   }
 
   private boolean bothSingle(ParseTree left, ParseTree right) {

@@ -53,7 +53,7 @@ class FirstOperationLazinessTest {
         };
     Value receiver = Value.lazy(source, Type.sequence(Type.INTEGER));
 
-    Value first = new CollectionOperationEvaluation(contextWith(receiver)).first(null);
+    Value first = new CollectionOperationEvaluation(contextWith(receiver)).first();
 
     assertEquals(0, first.getElements().get(0).tryGetInt());
     assertEquals(1, pulls.get(), "first() must not drain the receiver");

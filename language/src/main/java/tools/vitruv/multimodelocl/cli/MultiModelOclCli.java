@@ -154,11 +154,10 @@ public class MultiModelOclCli {
    * @return the requested thread pool size, or {@code null} if {@code --threads} was not given (in
    *     which case the caller uses the engine's default thread pool size)
    */
-  @SuppressWarnings("java:S127")
   private Integer parseThreadPoolSize(String[] args) {
     for (int i = 2; i < args.length; i++) {
       if ("--threads".equals(args[i]) && i + 1 < args.length) {
-        String value = args[++i].trim();
+        String value = args[i + 1].trim();
         try {
           int threadPoolSize = Integer.parseInt(value);
           if (threadPoolSize < 1) {

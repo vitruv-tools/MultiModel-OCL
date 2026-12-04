@@ -101,8 +101,7 @@ class DocumentDiagnosticsTest {
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("snapshotCases")
-  void diagnosticsMatchSnapshot(String name, String document, List<String> expected)
-      throws IOException {
+  void diagnosticsMatchSnapshot(String name, String document, List<String> expected) {
     DocumentAnalysis analysis = analyzer.analyze(document);
     List<String> actual = new ArrayList<>();
     actual.add(

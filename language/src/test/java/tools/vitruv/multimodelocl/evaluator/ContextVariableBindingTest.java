@@ -44,16 +44,6 @@ class ContextVariableBindingTest {
     return result;
   }
 
-  private static ConstraintResult evalBrakeSystem(String constraint) {
-    ConstraintResult result =
-        MultiModelOclEngine.forFiles(
-                new Path[] {BRAKESYSTEM_ECORE}, new Path[] {BRAKESYSTEM_INSTANCE})
-            .withModelDirectory(TestModels.DIRECTORY)
-            .evaluate(constraint);
-    assertThat(result.isSuccess()).as(result.toDetailedErrorString()).isTrue();
-    return result;
-  }
-
   @Test
   void selfIsReboundForEveryInstance() {
     ConstraintResult result =

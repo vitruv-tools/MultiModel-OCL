@@ -274,7 +274,8 @@ class MultiModelOclEngineTest {
 
   @Test
   void threadPoolSizeMustBePositive() {
-    assertThatThrownBy(() -> files().withThreadPoolSize(0))
+    MultiModelOclEngine engine = files();
+    assertThatThrownBy(() -> engine.withThreadPoolSize(0))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
@@ -294,7 +295,8 @@ class MultiModelOclEngineTest {
   void rejectsNullArguments() {
     assertThatThrownBy(() -> MultiModelOclEngine.forModel(null))
         .isInstanceOf(NullPointerException.class);
-    assertThatThrownBy(() -> MultiModelOclEngine.forModel(EdgeFixture.create().model(), null))
+    var model = EdgeFixture.create().model();
+    assertThatThrownBy(() -> MultiModelOclEngine.forModel(model, null))
         .isInstanceOf(NullPointerException.class);
     assertThatThrownBy(() -> MultiModelOclEngine.forFiles(null, XMI))
         .isInstanceOf(NullPointerException.class);
@@ -369,7 +371,8 @@ class MultiModelOclEngineTest {
 
     assertThatThrownBy(() -> engine.withModelDirectory(TestModels.DIRECTORY))
         .isInstanceOf(IllegalStateException.class);
-    assertThatThrownBy(() -> files().withModelDirectory(null))
+    MultiModelOclEngine fresh = files();
+    assertThatThrownBy(() -> fresh.withModelDirectory(null))
         .isInstanceOf(NullPointerException.class);
   }
 
