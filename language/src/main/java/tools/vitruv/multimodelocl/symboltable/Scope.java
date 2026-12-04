@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,6 +10,7 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.symboltable;
 
 /**
@@ -25,7 +26,6 @@ package tools.vitruv.multimodelocl.symboltable;
  *   <li><b>Variables</b> (e.g., local variables, iterator variables, parameters), which may be
  *       defined in any scope
  *   <li><b>Types</b> (metaclasses from metamodels), which are only defined in the global scope
- *   <li><b>Operations</b> (OCL operations), which are only defined in the global scope
  * </ul>
  *
  * <p>This interface provides type-safe methods for defining and resolving these different symbol
@@ -50,15 +50,6 @@ public interface Scope {
   void defineType(TypeSymbol symbol);
 
   /**
-   * Defines an operation symbol in this scope.
-   *
-   * <p>Operation symbols are typically only allowed in the global scope.
-   *
-   * @param symbol the operation symbol to define
-   */
-  void defineOperation(OperationSymbol symbol);
-
-  /**
    * Resolves a variable symbol by name.
    *
    * <p>If the variable is not found in this scope, enclosing scopes may be consulted depending on
@@ -76,14 +67,6 @@ public interface Scope {
    * @return the resolved type symbol, or {@code null} if not found
    */
   TypeSymbol resolveType(String name);
-
-  /**
-   * Resolves an operation symbol by name.
-   *
-   * @param name the name of the operation
-   * @return the resolved operation symbol, or {@code null} if not found
-   */
-  OperationSymbol resolveOperation(String name);
 
   /**
    * Returns the enclosing (parent) scope of this scope.

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import org.antlr.v4.runtime.CharStreams;
@@ -13,12 +14,13 @@ import org.antlr.v4.runtime.tree.ParseTree;
 import org.eclipse.emf.ecore.EClass;
 import org.eclipse.emf.ecore.EEnum;
 import org.eclipse.emf.ecore.EObject;
+import org.eclipse.emf.ecore.EPackage;
 import tools.vitruv.multimodelocl.common.CompileError;
 import tools.vitruv.multimodelocl.common.ErrorCollector;
 import tools.vitruv.multimodelocl.evaluator.EvaluationVisitor;
-import tools.vitruv.multimodelocl.evaluator.OCLElement;
-import tools.vitruv.multimodelocl.evaluator.Value;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapperInterface;
+import tools.vitruv.multimodelocl.evaluator.value.OCLElement;
+import tools.vitruv.multimodelocl.evaluator.value.Value;
+import tools.vitruv.multimodelocl.model.ModelAccess;
 import tools.vitruv.multimodelocl.symboltable.ScopeAnnotator;
 import tools.vitruv.multimodelocl.symboltable.SymbolTable;
 import tools.vitruv.multimodelocl.symboltable.SymbolTableBuilder;
@@ -59,7 +61,7 @@ public abstract class DummyTestSpecification {
   protected Value compile(String input) {
     ParseTree tree = parse(input);
 
-    MetamodelWrapperInterface dummySpec = buildDummySpec();
+    ModelAccess dummySpec = buildDummySpec();
     SymbolTable symbolTable = new SymbolTableImpl(dummySpec);
     ScopeAnnotator scopeAnnotator = new ScopeAnnotator();
     ErrorCollector errors = new ErrorCollector();
@@ -104,9 +106,9 @@ public abstract class DummyTestSpecification {
    * @return The ANTLR parse tree representing the expression
    */
   protected ParseTree parse(String input) {
-    OCLLexer lexer = new OCLLexer(CharStreams.fromString(input));
+    MultiModelOCLLexer lexer = new MultiModelOCLLexer(CharStreams.fromString(input));
     CommonTokenStream tokens = new CommonTokenStream(lexer);
-    OCLParser parser = new OCLParser(tokens);
+    MultiModelOCLParser parser = new MultiModelOCLParser(tokens);
     return parser.prefixedExpCS();
   }
 
@@ -128,7 +130,7 @@ public abstract class DummyTestSpecification {
    * @param result The evaluated collection value
    * @param expected The expected integer value
    */
-  protected void assertSingleInt(Value result, int expected) {
+  protected void assertSingleInt(Value result, long expected) {
     assertEquals(1, result.size(), "Expected singleton result");
     assertEquals(
         expected,
@@ -213,9 +215,10 @@ public abstract class DummyTestSpecification {
    */
   protected void assertCollection(Value result, int... expected) {
     assertEquals(expected.length, result.size(), "Collection size mismatch");
-    List<Integer> actual =
+    List<Long> actual =
         result.getElements().stream().map(e -> ((OCLElement.IntValue) e).value()).sorted().toList();
-    List<Integer> expectedList = java.util.Arrays.stream(expected).boxed().sorted().toList();
+    List<Long> expectedList =
+        java.util.Arrays.stream(expected).mapToLong(i -> i).boxed().sorted().toList();
     assertEquals(expectedList, actual, "Collection content mismatch");
   }
 
@@ -231,16 +234,21 @@ public abstract class DummyTestSpecification {
   }
 
   /**
-   * Creates a no-op {@link MetamodelWrapperInterface} for use in tests that do not require
-   * metamodel or instance data.
+   * Creates a no-op {@link ModelAccess} for use in tests that do not require metamodel or instance
+   * data.
    *
    * <p>All instance-related methods return empty results or throw {@link
    * UnsupportedOperationException} if called unexpectedly.
    *
-   * @return a dummy {@link MetamodelWrapperInterface} implementation
+   * @return a dummy {@link ModelAccess} implementation
    */
-  protected MetamodelWrapperInterface buildDummySpec() {
-    return new MetamodelWrapperInterface() {
+  protected ModelAccess buildDummySpec() {
+    return new ModelAccess() {
+      @Override
+      public Collection<EPackage> metamodelPackages() {
+        return List.of();
+      }
+
       @Override
       public EClass resolveEClass(String metamodel, String className) {
         return null;
@@ -282,15 +290,8 @@ public abstract class DummyTestSpecification {
       }
 
       @Override
-      public Set<EObject> getCorrespondingObjects(EObject source) {
-        // TODO Auto-generated method stub
-        throw new UnsupportedOperationException("Unimplemented method 'getCorrespondingObjects'");
-      }
-
-      @Override
-      public boolean correspondenceHasTag(EObject obj1, EObject obj2, String tag) {
-        // TODO Auto-generated method stub
-        throw new UnsupportedOperationException("Unimplemented method 'correspondenceHasTag'");
+      public String getSourceFileForInstance(EObject instance) {
+        throw new UnsupportedOperationException("Unimplemented method 'getSourceFileForInstance'");
       }
     };
   }

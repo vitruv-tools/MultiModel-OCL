@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -7,6 +7,7 @@
  *
  * SPDX-License-Identifier: EPL-2.0
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.lsp;
 
 import java.util.List;
@@ -22,32 +23,39 @@ import org.eclipse.lsp4j.jsonrpc.messages.Either;
 /**
  * Provides LSP {@code textDocument/signatureHelp} responses.
  *
- * <p>When the user types {@code (} or {@code ,} inside an OCL# expression the language server
- * calls this provider. It scans backward from the cursor to find the innermost active call,
- * looks up the operation name in {@link OclOperationDocs}, and returns a {@link SignatureHelp}
- * with the correct active parameter highlighted.
+ * <p>When the user types {@code (} or {@code ,} inside an OCL# expression the language server calls
+ * this provider. It scans backward from the cursor to find the innermost active call, looks up the
+ * operation name in {@link OclOperationDocs}, and returns a {@link SignatureHelp} with the correct
+ * active parameter highlighted.
  *
  * <p>Two parameter-counting strategies are used depending on the operation:
+ *
  * <ul>
- *   <li><b>Iterator operations</b> (signature contains {@code |}): the pipe character separates
- *       the iterator variable from the body expression.  Cursor before {@code |} → first param
+ *   <li><b>Iterator operations</b> (signature contains {@code |}): the pipe character separates the
+ *       iterator variable from the body expression. Cursor before {@code |} → first param
  *       highlighted; cursor after {@code |} → second param highlighted.
- *   <li><b>Regular operations</b> (e.g. {@code substring(lower, upper)}): commas at depth 0
- *       between the opening {@code (} and the cursor determine the active parameter index.
+ *   <li><b>Regular operations</b> (e.g. {@code substring(lower, upper)}): commas at depth 0 between
+ *       the opening {@code (} and the cursor determine the active parameter index.
  * </ul>
  */
 final class SignatureHelpProvider {
 
   /** Scans the document and returns a {@link SignatureHelp}, or {@code null} if not applicable. */
   SignatureHelp getSignatureHelp(String documentText, Position cursor) {
-    if (documentText == null) return null;
+    if (documentText == null) {
+      return null;
+    }
 
     String prefix = textUpToPosition(documentText, cursor);
     ActiveCall call = findActiveCall(prefix);
-    if (call == null) return null;
+    if (call == null) {
+      return null;
+    }
 
     Optional<OclOperationDocs.OperationDoc> docOpt = OclOperationDocs.lookup(call.name());
-    if (docOpt.isEmpty()) return null;
+    if (docOpt.isEmpty()) {
+      return null;
+    }
 
     OclOperationDocs.OperationDoc doc = docOpt.get();
     SignatureInformation sig = buildSignature(doc);
@@ -71,23 +79,26 @@ final class SignatureHelpProvider {
     // Each ParamDoc becomes a ParameterInformation whose label is "name: type".
     // The label must be a substring of the full signature label so VS Code can
     // highlight the correct region when the parameter is active.
-    List<ParameterInformation> paramInfos = doc.params().stream()
-        .map(p -> {
-          ParameterInformation pi = new ParameterInformation();
-          pi.setLabel(Either.forLeft(p.name() + ": " + p.type()));
-          if (!p.description().isEmpty()) {
-            pi.setDocumentation(Either.forLeft(p.description()));
-          }
-          return pi;
-        })
-        .toList();
+    List<ParameterInformation> paramInfos =
+        doc.params().stream()
+            .map(
+                p -> {
+                  ParameterInformation pi = new ParameterInformation();
+                  pi.setLabel(Either.forLeft(p.name() + ": " + p.type()));
+                  if (!p.description().isEmpty()) {
+                    pi.setDocumentation(Either.forLeft(p.description()));
+                  }
+                  return pi;
+                })
+            .toList();
     sig.setParameters(paramInfos);
 
     // Compose Markdown documentation: description + @return line.
-    String mdText = doc.description()
-        + (doc.returnDescription().isEmpty()
-           ? ""
-           : "\n\n**Returns:** " + doc.returnDescription());
+    String mdText =
+        doc.description()
+            + (doc.returnDescription().isEmpty()
+                ? ""
+                : "\n\n**Returns:** " + doc.returnDescription());
     MarkupContent mdContent = new MarkupContent(MarkupKind.MARKDOWN, mdText);
     sig.setDocumentation(Either.forRight(mdContent));
 
@@ -100,7 +111,9 @@ final class SignatureHelpProvider {
 
   private static int computeActiveParam(ActiveCall call, OclOperationDocs.OperationDoc doc) {
     List<OclOperationDocs.ParamDoc> params = doc.params();
-    if (params.isEmpty()) return 0;
+    if (params.isEmpty()) {
+      return 0;
+    }
 
     // Iterator operations (signature contains |): pipe position determines active param.
     if (doc.signature().contains("|") && params.size() >= 2) {
@@ -117,12 +130,13 @@ final class SignatureHelpProvider {
 
   /**
    * Scans {@code prefix} (text from document start up to cursor) backwards to find the innermost
-   * unmatched {@code (}.  Returns the operation name and context needed to choose the active
+   * unmatched {@code (}. Returns the operation name and context needed to choose the active
    * parameter, or {@code null} if the cursor is not inside a recognised call.
    */
+  @SuppressWarnings("java:S3776")
   private static ActiveCall findActiveCall(String prefix) {
-    int depth  = 0;  // nesting depth relative to innermost (
-    int commas = 0;  // commas at depth 0 (between the active ( and cursor)
+    int depth = 0; // nesting depth relative to innermost (
+    int commas = 0; // commas at depth 0 (between the active ( and cursor)
     boolean cursorAfterPipe = false;
 
     for (int i = prefix.length() - 1; i >= 0; i--) {
@@ -137,9 +151,13 @@ final class SignatureHelpProvider {
           // Found the opening paren — extract the identifier immediately before it.
           // Skip any whitespace, then grab letters/digits/underscores.
           int end = i;
-          while (end > 0 && Character.isWhitespace(prefix.charAt(end - 1))) end--;
+          while (end > 0 && Character.isWhitespace(prefix.charAt(end - 1))) {
+            end--;
+          }
           int start = end;
-          while (start > 0 && isIdentChar(prefix.charAt(start - 1))) start--;
+          while (start > 0 && isIdentChar(prefix.charAt(start - 1))) {
+            start--;
+          }
 
           if (start < end) {
             return new ActiveCall(prefix.substring(start, end), commas, cursorAfterPipe);
@@ -190,10 +208,10 @@ final class SignatureHelpProvider {
   /**
    * Represents the active call context found by the backward scan.
    *
-   * @param name           identifier immediately before the opening {@code (}
-   * @param commas         number of top-level commas between {@code (} and cursor
-   * @param cursorAfterPipe {@code true} when a top-level {@code |} was found between {@code (}
-   *                        and the cursor (iterator body region)
+   * @param name identifier immediately before the opening {@code (}
+   * @param commas number of top-level commas between {@code (} and cursor
+   * @param cursorAfterPipe {@code true} when a top-level {@code |} was found between {@code (} and
+   *     the cursor (iterator body region)
    */
   private record ActiveCall(String name, int commas, boolean cursorAfterPipe) {}
 }

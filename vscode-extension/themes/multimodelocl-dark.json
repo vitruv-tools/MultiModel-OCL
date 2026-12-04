@@ -81,6 +81,17 @@
         "notifications.border": "#313552",
         "notificationCenterHeader.background": "#0a0d13"
     },
+    "semanticHighlighting": true,
+    "semanticTokenColors": {
+        "metaLevel": {
+            "foreground": "#fab387",
+            "italic": true
+        },
+        "metaLevel.frame": {
+            "foreground": "#fdd0ad",
+            "italic": false
+        }
+    },
     "tokenColors": [
         {
             "name": "Comments",
@@ -309,14 +320,6 @@
             }
         },
         {
-            "name": "Correspondence operator (~)",
-            "scope": "keyword.operator.correspondence.multimodelocl",
-            "settings": {
-                "foreground": "#f38ba8",
-                "fontStyle": "bold"
-            }
-        },
-        {
             "name": "Assignment (=) in let",
             "scope": "keyword.operator.assignment.multimodelocl",
             "settings": {
@@ -440,6 +443,25 @@
             ],
             "settings": {
                 "foreground": "#9399b2"
+            }
+        },
+        {
+            "name": "Ecore meta-level (linguistic navigation): introspect() … element(), #…#",
+            "scope": [
+                "meta.level.multimodelocl",
+                "support.function.meta.multimodelocl"
+            ],
+            "settings": {
+                "foreground": "#fab387",
+                "fontStyle": "italic"
+            }
+        },
+        {
+            "name": "Frame '#' of the shorthand x.#…#: a lighter orange around the meta-level",
+            "scope": "keyword.operator.meta.multimodelocl",
+            "settings": {
+                "foreground": "#fdd0ad",
+                "fontStyle": ""
             }
         }
     ]

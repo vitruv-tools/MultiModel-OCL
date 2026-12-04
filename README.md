@@ -1,80 +1,69 @@
 # MultiModelOCL
-[![GitHub Action CI](https://github.com/vitruv-tools/MultiModel-OCL/actions/workflows/ci.yml/badge.svg)](https://github.com/vitruv-tools/MultiModel-OCLactions/workflows/ci.yml)
+[![GitHub Action CI](https://github.com/vitruv-tools/MultiModel-OCL/actions/workflows/ci.yml/badge.svg)](https://github.com/vitruv-tools/MultiModel-OCL/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/release/vitruv-tools/MultiModel-OCL.svg)](https://github.com/vitruv-tools/MultiModel-OCL/releases/latest)
 [![Issues](https://img.shields.io/github/issues/vitruv-tools/MultiModel-OCL.svg)](https://github.com/vitruv-tools/MultiModel-OCL/issues)
 
-A domain-specific language for evaluating OCL constraints across multiple EMF metamodels with cross-model consistency checking.
+A domain-specific language for evaluating OCL constraints across multiple EMF metamodels.
 
 ## Overview
 
-MultiModelOCL enables you to write and evaluate OCL constraints that span multiple metamodels in the same project. It implements OCL# semantics for null-safe, type-safe constraint evaluation with full EMF integration.
+MultiModelOCL lets you write OCL constraints that span several metamodels of one project and
+evaluate them against the model files. It implements OCL# semantics for null-safe, type-safe
+constraint evaluation with full EMF integration.
 
 **Key Features:**
-- **Cross-Metamodel Constraints**: Reference entities across different metamodels in a single constraint
-- **OCL# Semantics**: Everything-is-a-collection approach eliminates null pointer exceptions
-- **VSCode Extension**: Interactive development with syntax highlighting and inline evaluation
-- **Type Safety**: Full static type checking before evaluation catches errors early
-- **Smart Loading**: Automatically discovers and loads metamodels and instances from your project
+- **Cross-Metamodel Constraints**: Reference entities of different metamodels in one constraint
+- **OCL# Semantics**: The everything-is-a-collection value model has no null pointer errors
+- **Type Safety**: Full static type checking before evaluation
+- **Pre- and Postconditions**: `pre`/`post` blocks of operation contexts, evaluated on two model
+  snapshots (before and after)
+- **Linguistic Navigation**: Read-only access to the Ecore meta-level (`introspect()`, `#…#`)
+- **Language Server**: Diagnostics, completion, hover and signature help over LSP
+- **VS Code Extension**: Syntax highlighting, inline results, constraint explorer
 
-Based on: Steinmann, F., Clarisó, R., Gogolla, M. (2025). ["Meet OCL{^\sharp}, a relational object constraint language"](https://link.springer.com/article/10.1007/s10270-025-01286-1).
+Based on: Steinmann, F., Clarisó, R., Gogolla, M. (2025). ["Meet OCL♯, a relational object
+constraint language"](https://link.springer.com/article/10.1007/s10270-025-01286-1).
 
 ## Quick Start
 
 ### Installation
 
-**Prerequisites:**
-- Java 17 or higher
-- VSCode (for the extension)
+**Prerequisites:** Java 21 or higher, VS Code (for the extension).
 
-**Download:**
-1. Download the latest release from [Releases](https://github.com/vitruv-tools/MultiModel-OCL)
-2. Extract the archive containing:
-   - `multimodelocl.jar` - Standalone compiler/evaluator
-   - `multimodelocl-X.X.X.vsix` - VSCode extension
-
-### VSCode Extension Setup
-
-1. **Install Extension:**
-   - Open VSCode
-   - Go to `Extensions` view (`Ctrl+Shift+X`)
-   - Click `...` menu → `Install from VSIX...`
-   - Select the downloaded `multimodelocl-X.X.X.vsix`
-   - Reload VSCode when prompted
-
-2. **Verify Installation:**
-   - Open any `.ocl` file
-   - You should see syntax highlighting
-   - Run buttons (▶) should appear above constraints
+1. Download the latest release from [Releases](https://github.com/vitruv-tools/MultiModel-OCL/releases).
+2. In VS Code, open the **Extensions** view (`Ctrl+Shift+X`), click `···` → **Install from VSIX...**
+   and select `multimodelocl-X.X.X.vsix`.
+3. Open an `.ocl` file: you should see syntax highlighting and `▶` run buttons above the
+   constraints.
 
 ### Project Structure
 
-Organize your project following this convention:
 ```
-your-project/
-├── constraints.ocl          # Your constraint definitions
-├── ecore/                   # Place .ecore files here
-│   ├── model1.ecore
-│   └── model2.ecore
-└── instances/               # Place model instances here
-    ├── instance1.xmi
-    ├── instance2.model1
-    └── instance3.model2
+model/src/main/
+├── constraints.ocl      # the constraints
+├── ecore/               # the metamodels (.ecore)
+│   ├── spaceMission.ecore
+│   └── satelliteSystem.ecore
+├── instances/           # the models; the post-state of pre/post blocks
+│   ├── voyager.spacemission
+│   └── hubble.satellitesystem
+└── pre-instances/       # optional: the models before the operation (pre-state)
+    └── voyager.spacemission
 ```
 
-**Notes:**
-- Instance files can have any extension (`.xmi`, `.model1`, custom extensions)
-- The extension will automatically discover all `.ecore` files in `ecore/`
-- All files in `instances/` will be loaded as model instances
+- Instance files can have any extension (`.xmi`, `.spacemission`, …).
+- The extension takes the nearest `ecore/` and `instances/` folders at or above the constraint
+  file, and `pre-instances/` next to that `instances/` folder.
+- Without `pre-instances/`, `pre`/`post` blocks are skipped with a notice; invariants run as usual.
 
 ### Your First Constraint
 
-Create `constraints.ocl`:
 ```ocl
--- Simple constraint: all spacecraft must have positive mass
+-- every spacecraft has a positive mass
 context spaceMission::Spacecraft inv positiveMass:
   self.mass > 0
 
--- Cross-metamodel constraint: total satellite mass must exceed spacecraft mass
+-- the satellites weigh more than the spacecraft
 context spaceMission::Spacecraft inv satelliteMassCheck:
   satelliteSystem::Satellite.allInstances()
     .collect(sat | sat.massKg)
@@ -83,46 +72,44 @@ context spaceMission::Spacecraft inv satelliteMassCheck:
 
 ### Running Constraints
 
-#### In VSCode (Recommended)
+#### In VS Code
 
-1. **Open** your `constraints.ocl` file
-2. **Run single constraint:** Click the ▶ button next to any constraint
-3. **Run all constraints:** Click the `▶ Run All` button at the top of the file
-4. **View results:**
-   - ✓ (green checkmark) = constraint passed
-   - ✗ (red X) = constraint violated
-   - Red squiggles = compilation errors
-   - Output panel shows detailed violation messages
+- `▶` above a constraint runs it, `▶ Run All` at the top of the file runs all of them.
+- A violated constraint shows its first violation at the end of its header line, all of them on
+  hover; compilation errors are underlined.
+- The output panel **MultiModelOCL** shows the details.
 
 #### Command Line
-```bash
-# Evaluate all constraints in a project
-java -jar multimodelocl.jar eval-batch constraints.ocl \
-  --ecore ecore/model1.ecore,ecore/model2.ecore \
-  --xmi instances/instance1.xmi,instances/instance2.model1
 
-# Evaluate single constraint by name
-java -jar multimodelocl.jar eval constraints.ocl \
-  --constraint myConstraintName \
-  --ecore ecore/model1.ecore \
-  --xmi instances/instance1.xmi
+```bash
+# all constraints of a file
+java -jar multimodelocl.jar eval-batch constraints.ocl \
+  --ecore ecore/spaceMission.ecore,ecore/satelliteSystem.ecore \
+  --xmi instances/voyager.spacemission,instances/hubble.satellitesystem
+
+# with a pre-state for pre/post blocks
+java -jar multimodelocl.jar eval-batch constraints.ocl \
+  --ecore ecore/spaceMission.ecore \
+  --xmi instances/voyager.spacemission \
+  --pre-xmi pre-instances/voyager.spacemission
+
+# type-check only
+java -jar multimodelocl.jar check constraints.ocl --ecore ecore/spaceMission.ecore
 ```
 
-**JSON Output:**
+`eval` evaluates a file with a single constraint; `eval-batch` also takes `--threads <N>`.
+
+**JSON Output** (abridged):
 ```json
 {
   "success": true,
   "constraints": [
-    {
-      "name": "positiveMass",
-      "success": true,
-      "satisfied": true
-    },
+    { "name": "positiveMass", "success": true, "satisfied": true },
     {
       "name": "satelliteMassCheck",
       "success": true,
       "satisfied": false,
-      "warnings": ["Constraint violated for instances: [spacecraft1.spacemission]"]
+      "warnings": ["[WARNING] satelliteMassCheck\nModel   : voyager.spacemission\nObject  : Spacecraft(...)"]
     }
   ]
 }
@@ -130,355 +117,334 @@ java -jar multimodelocl.jar eval constraints.ocl \
 
 ## Language Reference
 
-### Constraint Syntax
-
-**Components:**
-- `context`: Defines which class the constraint applies to
-- `MetamodelName::ClassName`: Fully qualified class name (required)
-- `inv`: Invariant keyword
-- `constraintName`: Unique identifier for this constraint
-- `expression`: OCL expression that must evaluate to true
-
 ### Key Differences from Standard OCL
 
-**1. Unified Dot Notation:**
-```ocl
--- MultiModelOCL uses . for everything
-collection.select(x | x > 5)
+| plain OCL                      | MultiModelOCL                                |
+|---                             |---                                           |
+| `->` for collection navigation | `.` for all navigation                       |
+| `<>` for inequality            | `!=`                                         |
+| null / invalid                 | Empty collection `[]`                        |
+| unqualified class names        | `metamodel::Class` in contexts and types     |
 
--- Standard OCL uses ->
-collection->select(x | x > 5)
+Indexing is 1-based, as in OCL.
+
+### Type System
+
+Everything is a collection (OCL#):
+
+| Notation | Meaning | Example |
+|---|---|---|
+| `¡T!` | Singleton (exactly 1) | `self.mass` (an `EInt`) |
+| `[]` | Empty / null | failed lookup |
+| `{T}` | Set (unique, unordered) | |
+| `[T]` | Sequence (ordered) | |
+| `{{T}}` | Bag (non-unique, unordered) | |
+| `⟨T⟩` | OrderedSet (unique, ordered) | |
+| `?T?` | Optional (0 or 1) | `self.name` (an `EString` with lower bound 0) |
+
+A single-valued feature with lower bound 0 is optional `?T?` when EMF may return `null` for it:
+every reference, and every attribute of an object type (`EString`, `EIntegerObject`, `EDate`, …)
+without default value. Attributes of a primitive type (`EInt`, `EBoolean`, …), enums and attributes
+with a default value always have a value and stay `¡T!`.
+
+An empty value propagates: operations, comparisons and the logical operators (`and`, `or`, `not`,
+`implies`, `xor`) with an empty operand give an empty result, and a constraint whose result is
+empty counts as violated. A cast between classes is checked like at runtime: an upcast keeps
+`¡T!`, a downcast gives `?R?`; a cast between classes that no class extends both is a type error.
+
+**EMF data types:** `EInt`, `ELong`, `EShort`, `EByte` and `EBigInteger` are `Integer` (64 bits),
+`EFloat` is `Float`, `EDouble` and `EBigDecimal` are `Real`, `EBoolean` is `Boolean`, `EString`
+and `EChar` are `String`, an `EEnum` is its enumeration type.
+
+### Constraint Format
+
+```ocl
+-- Comments start with a double dash
+context MetamodelName::ClassName inv invariantName:
+  expression
 ```
 
-**2. Inequality Operator:**
+The invariant name is optional. Annotations go between the `:` and the body, each at most once:
+
 ```ocl
-x != y    -- MultiModelOCL
-x <> y    -- Standard OCL
+context spaceMission::Spacecraft inv massCheck:
+  @severity WARNING
+  @message "Spacecraft mass must be positive"
+  self.mass > 0
 ```
 
-**3. Everything is a Collection:**
-```ocl
--- Single values are singletons
-5         -- becomes [5]
-"hello"   -- becomes ["hello"]
+`@severity` is one of `CRITICAL`, `MAJOR`, `WARNING` (default), `MINOR`, `INFO`. `@message`
+replaces the generated violation message.
 
--- Null becomes empty collection
-null      -- becomes []
+**Context lists:** `context {A, B} inv: …` checks one invariant for the instances of unrelated
+classes. `self` offers the features that every listed class has with the same type.
+
+```ocl
+context {spaceMission::Payload, spaceMission::Astronaut} inv namedThing:
+  self.name.size() > 0
 ```
 
-**4. Fully Qualified Names Required:**
+### Pre- and Postconditions
+
+As in standard OCL, `pre` and `post` blocks belong to an operation context
+`context pkg::Class::operation(params) : ReturnType`. Invariants are not allowed there, and `pre`
+and `post` are not allowed in a class context.
+
+Models are files, so an operation is described by two snapshots of the models: the state before
+(`--pre-xmi`, `pre-instances/`) and the state after (`--xmi`, `instances/`).
+
+- `pre` blocks are evaluated on the pre-state, for every instance of the class in the pre-state.
+- `post` blocks are evaluated on the post-state, for every instance of the class in the
+  post-state. Only there:
+  - `expr@pre` evaluates `expr` (a navigation, `allInstances()`, a mirror operation) in the
+    pre-state; for an object that is new, `self.attr@pre` is empty.
+  - `x.oclIsNew()` is true if `x` has no counterpart in the pre-state.
+  - `result` is the operation's result (its return type is required).
+- Operation parameters and `result` have no value in a snapshot and evaluate to empty.
+
+Pre- and post-state objects are matched by the model file name and the URI fragment of the object
+(its XMI id, or its containment path), with the same class. Metamodel objects are the same in
+both states.
+
 ```ocl
-context spaceMission::Spacecraft inv:  -- ✓ Correct
-context Spacecraft inv:                 -- ✗ Error
+context spaceMission::Spacecraft::launch()
+  pre ready: self.operational
+  post massKept: self.mass == self.mass@pre
+  post noNewPayloads: self.payloads.forAll(p | not p.oclIsNew())
 ```
 
 ### Supported Operations
 
-#### Collection Operations
+**Collection:**
+- query: `includes(v)`, `excludes(v)`, `includesAll(c)`, `excludesAll(c)`, `count(v)`,
+  `size()`, `isEmpty()`, `notEmpty()`, `first()`, `last()`, `at(i)` (1-based)
+- modification: `including(v)`, `excluding(v)`, `union(c)`, `intersection(c)`,
+  `symmetricDifference(c)`, `append(v)`, `prepend(v)`, `insertAt(i, v)`,
+  `subSequence(start, end)`, `reverse()`, `flatten()`, `lift()`
+- conversion: `asSet()`, `asBag()`, `asSequence()`, `asOrderedSet()`
+- aggregation: `sum()`, `avg()`, `min()`, `max()`
+
+**Iterators:** `select(x | cond)`, `reject(x | cond)`, `collect(x | expr)`,
+`collectNested(x | expr)`, `forAll(x | cond)`, `exists(x | cond)`, `one(x | cond)`,
+`any(x | cond)`, `isUnique(x | expr)`, `sortedBy(x | expr)`,
+`iterate(x; acc : Type = init | expr)`, `closure(x | expr)` — every element reachable by
+applying `expr` transitively, each once (e.g. `self.closure(i | i.next)`); a source element only
+if `expr` reaches it again; an ordered set in depth-first pre-order for ordered sources. `expr`
+must yield elements of the source's type. A closure that reaches more than 1 000 000 elements
+(system property `multimodelocl.closure.limit`) stops with an error. `closure` is a keyword, so a
+feature named `closure` can no longer be navigated directly.
+
+**Classifier:** `allInstances()` — all instances of a type (and its subtypes);
+`allDirectInstances()` — instances whose class is exactly the type; `allIndirectInstances()` —
+instances of proper subtypes
+
+**Arithmetic:** `+`, `-`, `*`, `/`, unary `-`
+
+**Numeric:** `abs()`, `floor()`, `ceil()`, `ceiling()`, `round()`, `div(n)`, `mod(n)`
+
+**Comparison:** `<`, `<=`, `>`, `>=`, `==`, `!=`
+
+**Boolean:** `and`, `or`, `xor`, `not`, `implies`
+
+**String:** `concat(s)`, `length()`, `size()`, `toUpper()`, `toLower()`,
+`substring(start, end)`, `indexOf(s)`, `equalsIgnoreCase(s)`, `toInteger()`, `toReal()`,
+`characters()`, `matches(pattern)`, `substituteAll(pattern, replacement)`,
+`substituteFirst(pattern, replacement)`, `tokenize(delimiters)`
+
+**Pre/post** (in `post` blocks): `expr@pre`, `oclIsNew()`, `result`
+
+**Type Operations:**
 ```ocl
--- Filtering
-collection.select(x | x > 5)        -- Keep elements matching condition
-collection.reject(x | x > 5)        -- Remove elements matching condition
-
--- Transformation
-collection.collect(x | x * 2)       -- Transform each element
-
--- Quantifiers
-collection.forAll(x | x > 0)        -- All elements must satisfy
-collection.exists(x | x > 100)      -- At least one element must satisfy
-
--- Size/emptiness
-collection.size()                    -- Number of elements
-collection.isEmpty()                 -- True if empty
-collection.notEmpty()                -- True if not empty
-
--- Membership
-collection.includes(value)           -- True if contains value
-collection.excludes(value)           -- True if doesn't contain value
-
--- Modification (returns new collection)
-collection.including(value)          -- Add element
-collection.excluding(value)          -- Remove element
-
--- Combination
-collection1.union(collection2)       -- Union of collections
-collection.append(value)             -- Add to end
-collection.flatten()                 -- Flatten nested collections
-
--- Aggregation
-collection.sum()                     -- Sum of numeric values
-collection.avg()                     -- Average
-collection.min()                     -- Minimum value
-collection.max()                     -- Maximum value
-
--- Sequence operations
-collection.first()                   -- First element
-collection.last()                    -- Last element
-collection.at(index)                 -- Element at index (1-based)
-collection.reverse()                 -- Reversed collection
-
--- Special
-Type.allInstances()                  -- All instances of a type
-collection.lift()                    -- Lift operation
+oclIsKindOf(pkg::Type)           -- instance of the type or a subtype
+oclIsTypeOf(pkg::Type)           -- exact type
+oclIsIndirectKindOf(pkg::Type)   -- instance of a proper subtype
+oclAsType(pkg::Type)             -- checked cast
+oclType()                        -- the type of the value
 ```
 
-#### Arithmetic Operations
+**Classes as values:** `c.oclInstances()`, `c.oclSubtypes()`, `c.oclAllSubtypes()` (see below)
+
+**Linguistic navigation:** `introspect()`, `element()` and on mirrors `eClass()`, `eContainer()`,
+`eContainingFeature()`, `eContents()`, `eAllContents()`, `eGet(f)`, `eIsSet(f)`, `eIsProxy()`,
+`eResource()` (see below)
+
+**Control Flow:**
 ```ocl
-x + y        -- Addition
-x - y        -- Subtraction
-x * y        -- Multiplication
-x / y        -- Division (real division)
--x           -- Unary minus
-x.abs()      -- Absolute value
-x.floor()    -- Round down
-x.ceil()     -- Round up
-x.round()    -- Round to nearest
-x.div(y)     -- Integer division
-x.mod(y)     -- Modulo (remainder)
+if condition then expr1 else expr2 endif
+let x = expr in body
+let x = 1, y = 2 in x + y    -- multiple bindings
 ```
 
-#### Comparison Operations
+The type of a type operation may also be an enumeration, unqualified as in its literals (`Color`,
+cf. `Color::RED`) or qualified (`pkg::Color`). Every model element is an `ecore::EObject`.
+
+### Classes as Values
+
+A qualified class name in value position is its `ecore::EClass`: `pkg::C.name`,
+`self.introspect().eClass() == pkg::C`. Only as the receiver of `allInstances()`,
+`allDirectInstances()` or `allIndirectInstances()` it stands for the type.
+
+| Operation | Result | |
+|---|---|---|
+| `x.oclType()` | the type of `x` | the class of an object, the `ecore::EEnum` of an enum value, the data type of a data value |
+| `c.oclInstances()` | `{ecore::EObject}` | all instances of a (computed) class `c : ecore::EClass` |
+| `c.oclSubtypes()` | `{ecore::EClass}` | direct subclasses in all loaded metamodels |
+| `c.oclAllSubtypes()` | `{ecore::EClass}` | direct and indirect subclasses (not `c` itself) |
+| `ecore::EClass.allInstances()` | `⟨ecore::EClass⟩` | all classes of all loaded metamodels |
+
+`allInstances()` of an Ecore class (`ecore::EClass`, `ecore::EPackage`, …) ranges over the
+elements of the loaded metamodels, and so does a `context ecore::EClass`.
+
 ```ocl
-x < y      -- Less than
-x <= y     -- Less than or equal
-x > y      -- Greater than
-x >= y     -- Greater than or equal
-x == y     -- Equal
-x != y     -- Not equal
+context spaceMission::Mission inv:
+  self.oclType() == spaceMission::Mission
+  and self.oclType().ePackage.name == "spaceMission"
 ```
 
-#### Boolean Operations
+### Linguistic Navigation (Ecore Meta-Level)
+
+`o.introspect()` returns a read-only *mirror* of a model element on the Ecore meta-level, of type
+`Mirror(T)`. A mirror offers only side-effect-free `EObject` operations; `m.element()` returns to
+the model element. Results that are model elements are again mirrors.
+
+| Operation on a mirror | Result | Notes |
+|---|---|---|
+| `eClass()` | `ecore::EClass` | an ordinary Ecore object: `.name`, `.eAllAttributes`, … |
+| `eContainer()` | `?Mirror(ecore::EObject)?` | empty for a root |
+| `eContainingFeature()` | `?ecore::EStructuralFeature?` | empty for a root |
+| `eContents()` | `⟨Mirror(ecore::EObject)⟩` | in containment order |
+| `eAllContents()` | `⟨Mirror(ecore::EObject)⟩` | pre-order |
+| `eGet(f)` | `{{Unknown}}` | must be cast before a type-dependent use; mirrors if `f` is an `ecore::EReference` |
+| `eIsSet(f)` | `Boolean` | whether `f` is set |
+| `eIsProxy()` | `Boolean` | whether the element is an unresolved proxy |
+| `eResource()` | `?String?` | the URI of the model file that holds the element |
+| `element()` | `T` | back to the model level |
+
+**Shorthand `#…#`:** `x.#e1. … .en#` means `x.introspect().e1. … .en`, followed by `element()`
+if the chain ends on mirrors. `#…#` cannot be nested; `@pre` goes inside
+(`self.#eContainer()@pre#`).
+
 ```ocl
-a and b      -- Logical AND
-a or b       -- Logical OR
-a xor b      -- Logical XOR
-not a        -- Logical NOT
-a implies b  -- Logical implication
+context spaceMission::Payload inv inSpacecraft:
+  self.#eContainer()#.forAll(c | c.oclIsKindOf(spaceMission::Spacecraft))
+
+context spaceMission::Spacecraft inv:
+  self.#eClass().name# == "Spacecraft"
 ```
 
-#### String Operations
-```ocl
-str.concat("text")              -- Concatenate strings
-str.size()                      -- Length of string
-str.toUpper()                   -- Convert to uppercase
-str.toLower()                   -- Convert to lowercase
-str.substring(start, end)       -- Extract substring (1-based)
-str.indexOf("sub")              -- Find substring position
-str.equalsIgnoreCase("TEXT")    -- Case-insensitive comparison
-```
+### Cross-Metamodel Constraints
 
-#### Control Flow
-```ocl
--- Conditional expression
-if condition then
-  expression1
-else
-  expression2
-endif
+Reference types of several metamodels in one expression with qualified names:
 
--- Let binding (single variable)
-let x = 10 in
-  x * 2
-
--- Let binding (multiple variables)
-let x = 10, y = 20 in
-  x + y
-```
-
-#### Type Operations
-```ocl
-object.oclIsKindOf(Type)     -- Check if instance is kind of type
-object.oclIsTypeOf(Type)     -- Check exact type match
-object.oclAsType(Type)       -- Cast to type
-```
-
-### Cross-Metamodel Features
-
-Access instances from other metamodels using fully qualified names:
 ```ocl
 context spaceMission::Spacecraft inv:
-  -- Get all satellites from different metamodel
   satelliteSystem::Satellite.allInstances()
     .collect(s | s.massKg)
     .sum() > self.mass
 ```
+
 ## Examples
 
-See [examples/exampleproject](examples/exampleproject) for complete working examples including:
-- Basic constraints on single metamodels
-- Cross-metamodel constraints
-- Collection operations
-- Arithmetic and boolean logic
-- Let bindings and conditionals
+[examples/exampleproject](examples/exampleproject) is a complete project
+(`model/src/main/{constraints.ocl, ecore, instances}`) with single- and cross-metamodel
+constraints, and `Main.java` shows the Java API.
 
-## VSCode Extension
+## VS Code Extension
 
-### Features
-
-- **Syntax Highlighting**: OCL-specific keyword and operator coloring
-- **CodeLens Buttons**: `▶ Run All` at top, `▶` for each constraint
-- **Live Feedback**: 
-  - Green ✓ gutter icons for passing constraints
-  - Red ✗ for failing constraints
-  - Red squiggles for errors with hover tooltips
-- **Output Panel**: Detailed results with violation messages
-- **Project Discovery**: Automatically finds `.ecore` and instance files
-
-### Building from Source
-```bash
-cd vscode-extension
-
-# Install dependencies
-npm install
-
-# Compile TypeScript
-npm run compile
-
-# Package extension
-npm run package
-```
-
-This creates `multimodelocl-X.X.X.vsix` which you can install via `Extensions → Install from VSIX...`
+- **Syntax and semantic highlighting**, including the meta-level of linguistic navigation
+- **Language server**: diagnostics while typing, completion, hover, signature help
+- **CodeLens**: `▶ Run All` and `▶` per constraint, with inline results
+- **Constraint explorer** in the Test view
 
 ### Extension Settings
 
-Configure in VSCode settings (`Ctrl+,`):
 ```json
 {
-  "multimodelocl.compilerPath": "/path/to/multimodelocl.jar"
+  "multimodelocl.compilerPath": "/path/to/multimodelocl.jar",
+  "multimodelocl.languageServerPath": "/path/to/language-server.jar"
 }
 ```
 
-Leave empty for automatic detection (extension includes bundled JAR).
+Leave them empty to use the bundled JARs. They are read only from the user settings.
 
 ## Building from Source
 
 ### Prerequisites
 
-- Java 17+
-- Maven 3.9+
-- Node.js 20+ (for VSCode extension)
+- Java 21+
+- Maven 3.9+ (or the included wrapper `./mvnw`)
+- Node.js 20+ and npm (for the extension)
 
-### Build Compiler/CLI
+### Full Build
+
 ```bash
-# Build JAR
-mvn clean package
-
-# JAR location
-ls language/target/multimodelocl.jar
-
-# Run tests
-mvn test
-
-# View coverage report
-open language/target/site/jacoco/index.html
+./mvnw clean install
 ```
 
-### Build VSCode Extension
+This builds the four modules in order:
+1. `allinstances/` → the `allInstances()` index used by the evaluator
+2. `language/` → the library jar and the standalone CLI `…-cli.jar` (compiler and evaluator)
+3. `language-server/` → the shaded language server jar
+4. `vscode-extension/` → copies both jars into `lib/` and packages the `.vsix`
+
+### Run Tests
+
 ```bash
-# First build all modules — this produces the language server fat JAR
-mvn clean package
-
-# Copy the shaded language server JAR into the extension's lib folder
-cp language-server/target/multimodelocl-language-server-*-shaded.jar \
-   vscode-extension/lib/multimodelocl.jar
-
-# Then package the extension
-cd vscode-extension
-npm install
-npm run compile
-npm run package
+./mvnw clean test             # Java tests, without those tagged "slow"
+./mvnw clean test -P all-tests
+cd vscode-extension && npm test   # extension tests
 ```
 
-### Project Structure
-```
-MultiModel-OCL/
-├── language/                   # Compiler, type checker, evaluator
-│   ├── src/main/
-│   │   ├── antlr4/            # ANTLR4 grammar (OCL.g4)
-│   │   └── java/              # Compiler passes: symboltable, typechecker, evaluator, pipeline, cli
-│   └── pom.xml
-├── language-server/            # LSP language server (diagnostics, hover, completion)
-│   ├── src/main/java/         # LSP handlers, DocumentAnalyzer, LspMain
-│   └── pom.xml
-├── vscode-extension/           # VSCode extension
-│   ├── src/extension.ts       # Extension entry point
-│   ├── syntaxes/              # Syntax highlighting grammar
-│   ├── lib/                   # Bundled language server JAR (tracked in git)
-│   └── package.json
-├── examples/                   # Example projects
-└── pom.xml                    # Parent POM
-```
+Coverage report: `language/target/site/jacoco/index.html`
 
-## Architecture
+## Adding an Operation
 
-MultiModelOCL uses a three-pass compiler architecture:
+A new built-in operation touches these places; `OperationCoverageTest`, `ReadmeOperationsTest` and
+`OclOperationDocsCoverageTest` fail until the wiring is complete:
 
-### Pass 1: Symbol Table Construction
-- Parses OCL file using ANTLR4 grammar
-- Builds scope hierarchy for variable visibility
-- Registers all variable declarations (`self`, let-bindings, iterators)
+1. **Grammar** (`language/src/main/antlr4/.../MultiModelOCL.g4`): a labeled alternative in the rule
+   of its family, e.g. `| 'trim' '(' ')' # trimOp` in `stringOpCS`, and the keyword in the
+   fallback alternative `opMissingParens` of `operationCall` (and in `noArgOpWithArgs` if it takes
+   no arguments). The name becomes a keyword.
+2. **Type rule:** a one-line `visitTrimOp` in `TypeCheckVisitor` delegating to the family's typing
+   class (`StringOperationTyping`, `CollectionOperationTyping`, …).
+3. **Runtime semantics:** a one-line `visitTrimOp` in `EvaluationVisitor` delegating to the
+   family's evaluation class (`StringOperationEvaluation`, …).
+4. **Catalog:** `add(STRING, "trim")` in `operations/OclOperations.java`; it drives the "did you
+   mean" suggestions.
+5. **Documentation:** an entry in `OclOperationDocs` of the language server and the operation in
+   [Supported Operations](#supported-operations) above.
 
-### Pass 2: Type Checking
-- Validates all operations have compatible types
-- Checks property and operation existence on EMF classes
-- Produces type annotations for every expression
-- Reports errors before evaluation begins
+## Java API
 
-### Pass 3: Evaluation
-- Executes constraints against EMF model instances
-- Uses type annotations to safely navigate models
-- Implements OCL# collection semantics
-- Returns structured results (satisfied/violated/errors)
-
-**Key Design Decisions:**
-- **Everything is a Collection**: Eliminates null pointer exceptions, simplifies type rules
-- **Lazy Loading**: Only loads metamodels that constraints actually reference
-- **Immutable Collections**: All collection operations return new collections
-- **1-Based Indexing**: Matches OCL specification and mathematical conventions
-
-For detailed architecture documentation, see [ARCHITECTURE.md](ARCHITECTURE.md).
-
-## API Documentation
-
-The compiler can be used programmatically via the Java API (planned):
 ```java
-import tools.vitruv.multimodelocl.pipeline.*;
 import java.nio.file.Path;
+import tools.vitruv.multimodelocl.api.ConstraintFiles;
+import tools.vitruv.multimodelocl.api.MultiModelOclEngine;
+import tools.vitruv.multimodelocl.result.BatchValidationResult;
 
-public class Main {
-    public static void main(String[] args) throws Exception {
-        // Evaluate project with auto-discovery
-        BatchValidationResult result = MultiModelOCL.evaluateProject(
-            Path.of(".")
-        );
-        
-        // Print summary
-        System.out.println("Passed: " + result.getSatisfiedCount());
-        System.out.println("Failed: " + result.getViolatedCount());
-        
-        // Iterate over results
-        for (ConstraintResult cr : result.getResults()) {
-            System.out.println(cr.getName() + ": " + 
-                (cr.isSatisfied() ? "✓" : "✗"));
-        }
-    }
-}
+// all constraints of a project (model/src/main/{constraints.ocl, ecore, instances, pre-instances})
+Path project = Path.of(".");
+BatchValidationResult result =
+    MultiModelOclEngine.forProject(project).evaluateFile(ConstraintFiles.projectConstraints(project));
+
+System.out.println("Satisfied: " + result.getSatisfiedConstraints().size());
+System.out.println("Violated:  " + result.getViolatedConstraints().size());
 ```
+
+`MultiModelOclEngine` creates engines for files (`forFiles(ecores, xmis)`, with a pre-state
+`forFiles(ecores, xmis, preXmis)`), a project (`forProject`) or an in-memory `ModelAccess`
+(`forModel(model)`, `forModel(model, preState)`), each evaluating single constraints
+(`evaluate`), lists (`evaluateAll`) and `.ocl` files (`evaluateFile`).
+
+For the architecture, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## License
 
-This project is licensed under the Eclipse Public License 2.0 - see [LICENSE](LICENSE) for details.
-
-### Third-Party Licenses
-
-- ANTLR 4.13.2 - BSD 3-Clause License
-- Eclipse EMF - Eclipse Public License 2.0
-- Jackson - Apache License 2.0
-
-See [NOTICE](NOTICE) for complete third-party license information.
+This project is licensed under the Eclipse Public License 2.0 — see [LICENSE](LICENSE).
+See [NOTICE](NOTICE) for third-party licenses.
 
 ## Acknowledgments
 
-- Grammar derived from DeepOCL implementation by Ralph Gerbig and Arne Lange (University of Mannheim)
-- OCL# semantics based on work by Gogolla, Clarisó, and Steinmann
+- Grammar derived from the DeepOCL implementation by Ralph Gerbig and Arne Lange (University of Mannheim)
+- OCL# semantics by Steinmann, Clarisó and Gogolla

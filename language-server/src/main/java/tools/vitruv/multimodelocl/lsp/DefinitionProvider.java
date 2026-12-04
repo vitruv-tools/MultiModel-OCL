@@ -1,24 +1,27 @@
-/*******************************************************************************.
- * Copyright (c) 2026 Max Oesterle.
+/* ******************************************************************************
+ * Copyright (c) 2026 Max Oesterle
+ *
  * This program and the accompanying materials are made available under the
  * terms of the Eclipse Public License 2.0 which is available at
  * https://www.eclipse.org/legal/epl-2.0/
+ *
  * SPDX-License-Identifier: EPL-2.0
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.lsp;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.logging.Logger;
 import org.antlr.v4.runtime.tree.ParseTree;
-import org.antlr.v4.runtime.tree.ParseTreeProperty;
 import org.eclipse.emf.ecore.EClass;
 import org.eclipse.emf.ecore.resource.Resource;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
-import tools.vitruv.multimodelocl.typechecker.Type;
+import tools.vitruv.multimodelocl.types.Type;
 
 /**
  * Resolves go-to-definition requests for OCL# tokens.
@@ -34,37 +37,40 @@ import tools.vitruv.multimodelocl.typechecker.Type;
  */
 public class DefinitionProvider {
 
+  private static final Logger LOG = Logger.getLogger(DefinitionProvider.class.getName());
+
   /**
    * Returns the definition {@link Location} for the token at {@code cursor}, or {@code null} if no
    * definition can be found (i.e. the token is not a known metaclass reference).
    */
   public Location getDefinition(Position cursor, DocumentAnalysis analysis) {
-    if (analysis == null || analysis.getTree() == null) {
+    if (analysis == null || analysis.getTree() == null || analysis.getNodeTypes() == null) {
       return null;
     }
-    if (analysis.getNodeTypes() == null) {
-      return null;
-    }
-
     ParseTree node = NodeFinder.findAt(analysis.getTree(), cursor.getLine(), cursor.getCharacter());
-    if (node == null) {
+    // only the first annotation up the tree counts: if it is not a class, there is no definition
+    Type type = NodeFinder.firstAnnotatedType(node, analysis.getNodeTypes());
+    EClass target = type == null ? null : definedClass(type);
+    return target == null ? null : locationFor(target);
+  }
+
+  /**
+   * The class a definition jump on a node of type {@code type} leads to: the class of a metaclass
+   * type, or the mirrored class of a mirror type (#31), also of an optional or a collection of
+   * mirrors.
+   *
+   * @return the class, or {@code null} if {@code type} names none
+   */
+  private static EClass definedClass(Type type) {
+    if (type.isMetaclassType() && type.getEClass() != null) {
+      return type.getEClass();
+    }
+    Type mirror = type.isMirrorType() ? type : type.getElementType();
+    if (!mirror.isMirrorType()) {
       return null;
     }
-
-    // Walk up the parse tree looking for a MetaclassType annotation
-    ParseTreeProperty<Type> nodeTypes = analysis.getNodeTypes();
-    ParseTree current = node;
-    while (current != null) {
-      Type type = nodeTypes.get(current);
-      if (type != null) {
-        if (type.isMetaclassType() && type.getEClass() != null) {
-          return locationFor(type.getEClass());
-        }
-        return null; // first annotation found but not a metaclass — stop searching
-      }
-      current = current.getParent();
-    }
-    return null;
+    Type mirrored = mirror.getMirroredType();
+    return mirrored.isMetaclassType() ? mirrored.getEClass() : null;
   }
 
   // ---------------------------------------------------------------------------
@@ -117,7 +123,7 @@ public class DefinitionProvider {
         }
       }
     } catch (IOException e) {
-      System.err.println(
+      LOG.fine(
           "[OCL-LS] Could not read ecore file for definition: "
               + ecoreFile
               + ": "

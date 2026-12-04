@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,9 +10,10 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.symboltable;
 
-import tools.vitruv.multimodelocl.typechecker.Type;
+import tools.vitruv.multimodelocl.types.Type;
 
 /**
  * Symbol representing a type in the symbol table.

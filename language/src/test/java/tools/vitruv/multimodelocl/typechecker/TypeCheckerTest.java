@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,6 +10,7 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.typechecker;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -17,344 +18,287 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.util.stream.Stream;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.ParseTreeProperty;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import tools.vitruv.multimodelocl.DummyTestSpecification;
-import tools.vitruv.multimodelocl.OCLLexer;
-import tools.vitruv.multimodelocl.OCLParser;
+import tools.vitruv.multimodelocl.MultiModelOCLLexer;
+import tools.vitruv.multimodelocl.MultiModelOCLParser;
 import tools.vitruv.multimodelocl.common.ErrorCollector;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapperInterface;
+import tools.vitruv.multimodelocl.model.ModelAccess;
 import tools.vitruv.multimodelocl.symboltable.ScopeAnnotator;
 import tools.vitruv.multimodelocl.symboltable.SymbolTable;
 import tools.vitruv.multimodelocl.symboltable.SymbolTableBuilder;
 import tools.vitruv.multimodelocl.symboltable.SymbolTableImpl;
+import tools.vitruv.multimodelocl.types.Type;
 
 /**
- * Comprehensive test suite for Type Checking phase (Pass 2) of MultiModelOCLInterface compiler.
+ * Comprehensive test suite for Type Checking phase (Pass 2) of MultiModelOCL compiler.
  *
  * <p>Tests type inference, compatibility checking, and error detection without evaluation.
  *
  * @see TypeCheckVisitor
  * @see Type
  */
-public class TypeCheckerTest extends DummyTestSpecification {
+class TypeCheckerTest extends DummyTestSpecification {
 
-  // ==================== Literals ====================
+  // ==================== Parameterized: expression → scalar type ====================
 
-  @Test
-  public void testIntegerLiteralType() {
-    Type type = getType("42");
-    assertEquals(Type.INTEGER, type);
+  @ParameterizedTest
+  @MethodSource("typedExpressions")
+  void testExpressionType(String expression, Type expectedType) {
+    assertEquals(expectedType, getType(expression));
   }
 
-  @Test
-  public void testStringLiteralType() {
-    Type type = getType("\"hello\"");
-    assertEquals(Type.STRING, type);
+  static Stream<Arguments> typedExpressions() {
+    return Stream.of(
+        // Literals
+        Arguments.of("42", Type.INTEGER),
+        Arguments.of("\"hello\"", Type.STRING),
+        Arguments.of("true", Type.BOOLEAN),
+        Arguments.of("false", Type.BOOLEAN),
+        Arguments.of("3.14", Type.DOUBLE),
+        Arguments.of("-42", Type.INTEGER),
+        Arguments.of("-3.14", Type.DOUBLE),
+        Arguments.of("\"\"", Type.STRING),
+        // Arithmetic
+        Arguments.of("5 + 3", Type.INTEGER),
+        Arguments.of("10 - 3", Type.INTEGER),
+        Arguments.of("4 * 7", Type.INTEGER),
+        Arguments.of("20 / 4", Type.DOUBLE),
+        Arguments.of("3.5 + 2.1", Type.DOUBLE),
+        Arguments.of("5 + 3.14", Type.DOUBLE),
+        Arguments.of("3.14 + 5", Type.DOUBLE),
+        Arguments.of("1 + 2 + 3", Type.INTEGER),
+        Arguments.of("(5 + 3) * 2 - 1", Type.INTEGER),
+        Arguments.of("-5 + 10", Type.INTEGER),
+        // Comparison
+        Arguments.of("5 == 3", Type.BOOLEAN),
+        Arguments.of("5 != 3", Type.BOOLEAN),
+        Arguments.of("5 < 10", Type.BOOLEAN),
+        Arguments.of("10 > 5", Type.BOOLEAN),
+        Arguments.of("5 <= 10", Type.BOOLEAN),
+        Arguments.of("10 >= 5", Type.BOOLEAN),
+        Arguments.of("\"hello\" == \"world\"", Type.BOOLEAN),
+        Arguments.of("true == false", Type.BOOLEAN),
+        Arguments.of("3.14 < 2.71", Type.BOOLEAN),
+        Arguments.of("5 < 3.14", Type.BOOLEAN),
+        // Boolean
+        Arguments.of("true and false", Type.BOOLEAN),
+        Arguments.of("true or false", Type.BOOLEAN),
+        Arguments.of("true xor false", Type.BOOLEAN),
+        Arguments.of("not true", Type.BOOLEAN),
+        Arguments.of("(true and false) or (not true)", Type.BOOLEAN),
+        Arguments.of("true and true and false", Type.BOOLEAN),
+        Arguments.of("false or false or true", Type.BOOLEAN),
+        Arguments.of("(5 > 3) and (10 < 20)", Type.BOOLEAN),
+        // Collection operations returning scalar
+        Arguments.of("Set{1, 2, 3}.size()", Type.INTEGER),
+        Arguments.of("Set{1, 2}.notEmpty()", Type.BOOLEAN),
+        Arguments.of("Set{1, 2, 3}.includes(2)", Type.BOOLEAN),
+        Arguments.of("Set{1, 2, 3}.excludes(5)", Type.BOOLEAN),
+        Arguments.of("Set{Set{1}}.size()", Type.INTEGER),
+        // Iterators returning scalar
+        Arguments.of("Set{1, 2, 3}.forAll(x | x > 0)", Type.BOOLEAN),
+        Arguments.of("Set{1, 2, 3}.exists(x | x > 2)", Type.BOOLEAN),
+        // Let expressions
+        Arguments.of("let x = 5 in x + 10", Type.INTEGER),
+        Arguments.of("let s = \"hello\" in s.concat(\" world\")", Type.STRING),
+        Arguments.of("let b = true in b and false", Type.BOOLEAN),
+        Arguments.of("let x = 5 in let y = 10 in x + y", Type.INTEGER),
+        Arguments.of("let x = 5 in x > 3", Type.BOOLEAN),
+        Arguments.of("let s = Set{1, 2, 3} in s.size()", Type.INTEGER),
+        Arguments.of("let x = 5 in (let y = x + 10 in y * 2)", Type.INTEGER),
+        Arguments.of("let x = 5 in (let x = 10 in x)", Type.INTEGER),
+        // If-then-else
+        Arguments.of("if true then 5 else 10 endif", Type.INTEGER),
+        Arguments.of("if false then \"yes\" else \"no\" endif", Type.STRING),
+        Arguments.of("if true then true else false endif", Type.BOOLEAN),
+        Arguments.of("if 5 > 3 then 100 else 0 endif", Type.INTEGER),
+        Arguments.of("if true and false then 1 else 2 endif", Type.INTEGER),
+        Arguments.of("if true then (if false then 1 else 2 endif) else 3 endif", Type.INTEGER),
+        Arguments.of("if true then 5 + 3 else 10 * 2 endif", Type.INTEGER),
+        // String operations
+        Arguments.of("\"hello\".concat(\" world\")", Type.STRING),
+        Arguments.of("\"hello\".toUpper()", Type.STRING),
+        Arguments.of("\"HELLO\".toLower()", Type.STRING),
+        Arguments.of("\"hello\".substring(1, 3)", Type.STRING),
+        Arguments.of("\"hello\".toUpper().concat(\" WORLD\")", Type.STRING),
+        // Parenthesized
+        Arguments.of("(42)", Type.INTEGER),
+        Arguments.of("(5 + 3) * 2", Type.INTEGER),
+        Arguments.of("(true and false) or true", Type.BOOLEAN),
+        Arguments.of("((5 + 3))", Type.INTEGER),
+        Arguments.of("(5 > 3)", Type.BOOLEAN),
+        // Complex expressions
+        Arguments.of("let x = Set{1, 2, 3}.select(n | n > 1) in x.size()", Type.INTEGER),
+        Arguments.of(
+            "Set{1, 2, 3, 4}.select(x | x > 1).collect(y | y * 2).includes(4)", Type.BOOLEAN),
+        Arguments.of("if Set{1, 2, 3}.forAll(x | x > 0) then 100 else 0 endif", Type.INTEGER),
+        Arguments.of("let x = 5 in let y = 10 in let z = x + y in z * 2", Type.INTEGER),
+        Arguments.of("(5 > 3 and 10 < 20) or (false and true)", Type.BOOLEAN),
+        // Edge cases
+        Arguments.of("0", Type.INTEGER),
+        Arguments.of("0.0", Type.DOUBLE),
+        Arguments.of("999999999", Type.INTEGER),
+        Arguments.of("0.0001", Type.DOUBLE),
+        Arguments.of("\"a\"", Type.STRING),
+        Arguments.of("\"hello\\nworld\"", Type.STRING),
+        Arguments.of("10 / 0", Type.DOUBLE),
+        Arguments.of("Set{42}.size()", Type.INTEGER),
+        Arguments.of("5 == 5", Type.BOOLEAN),
+        Arguments.of("5 != 5", Type.BOOLEAN),
+        // Multiple let bindings
+        Arguments.of("let x = 5, y = 10 in x + y", Type.INTEGER),
+        Arguments.of("let x = 5, y = x + 10 in y", Type.INTEGER),
+        Arguments.of("let x = 5, s = \"hello\" in s", Type.STRING),
+        // Iterator + forAll/exists
+        Arguments.of("let minimum = 0 in Set{1,2,3}.forAll(x | x > minimum)", Type.BOOLEAN),
+        Arguments.of("Set{1,2,3}.exists(x | x == 2)", Type.BOOLEAN),
+        // Nested if
+        Arguments.of(
+            "if true then (if false then 1 else 2 endif) else (if true then 3 else 4 endif) endif",
+            Type.INTEGER),
+        Arguments.of("if let x = 5 in x > 3 then 100 else 0 endif", Type.INTEGER),
+        Arguments.of("if Set{1,2,3}.forAll(x | x > 0) then \"yes\" else \"no\" endif", Type.STRING),
+        // Operation chaining
+        Arguments.of("Set{1,2,3,4}.select(x | x > 2).size()", Type.INTEGER),
+        Arguments.of("Set{1,2,3}.collect(x | x * 2).includes(4)", Type.BOOLEAN),
+        Arguments.of("Set{1,2,3}.select(x | x > 1).notEmpty()", Type.BOOLEAN),
+        // Boolean complexity
+        Arguments.of("not (true and false) or (true xor false)", Type.BOOLEAN),
+        Arguments.of("(5 > 3) and (10 < 20) and (\"a\" == \"a\")", Type.BOOLEAN),
+        Arguments.of("Set{1,2,3}.forAll(x|x>0) and Set{4,5}.exists(y|y==4)", Type.BOOLEAN),
+        // String chaining
+        Arguments.of("\"hello\".toUpper().concat(\" WORLD\").toLower()", Type.STRING),
+        Arguments.of("\"a\".concat(\"b\").concat(\"c\")", Type.STRING),
+        // Arithmetic complexity
+        Arguments.of("5 + 3 * 2 - 1", Type.INTEGER),
+        Arguments.of("(5 + 3) * (2 - 1)", Type.INTEGER),
+        Arguments.of("5 + 3.14 - 2.0 * 1.5", Type.DOUBLE),
+        Arguments.of("-5 + 10 - (-3)", Type.INTEGER),
+        // Comparison variations
+        Arguments.of("\"hello\" != \"world\"", Type.BOOLEAN),
+        Arguments.of("true != false", Type.BOOLEAN),
+        Arguments.of("3.14 <= 2.71", Type.BOOLEAN),
+        Arguments.of("3.14 >= 2.71", Type.BOOLEAN),
+        // Empty collection operations
+        Arguments.of("Set{}.size()", Type.INTEGER),
+        Arguments.of("Sequence{}.notEmpty()", Type.BOOLEAN),
+        // Parenthesized complex
+        Arguments.of("((true and false) or true)", Type.BOOLEAN),
+        Arguments.of("((5 + 3) * 2) - ((10 / 2) + 1)", Type.DOUBLE));
   }
 
-  @Test
-  public void testBooleanTrueLiteralType() {
-    Type type = getType("true");
-    assertEquals(Type.BOOLEAN, type);
+  // ==================== Parameterized: expression → type error ====================
+
+  @ParameterizedTest
+  @MethodSource("typeErrorExpressions")
+  void testTypeError(String expression) {
+    assertTypeError(expression);
   }
 
-  @Test
-  public void testBooleanFalseLiteralType() {
-    Type type = getType("false");
-    assertEquals(Type.BOOLEAN, type);
+  static Stream<String> typeErrorExpressions() {
+    return Stream.of(
+        // Arithmetic type errors
+        "\"text\" + 5",
+        "5 + \"text\"",
+        "true + 5",
+        "\"hello\" * 3",
+        // Comparison type errors
+        "5 < \"text\"",
+        "true < 5",
+        // Boolean type errors
+        "5 and true",
+        "true and 5",
+        "\"text\" or true",
+        "not 5",
+        // Iterator body errors
+        "Set{1, 2, 3}.forAll(x | x * 2)",
+        "Set{1, 2, 3}.exists(x | x + 5)",
+        // Let type errors
+        "let x = 5 in x.concat(\"text\")",
+        "let s = \"hello\" in s + 5",
+        "let b = true in b * 2",
+        // If-then-else errors
+        "if 5 then 10 else 20 endif",
+        "if \"yes\" then 1 else 2 endif",
+        "if true then 5 else \"text\" endif",
+        "if true then 42 else true endif",
+        "if false then \"hello\" else false endif",
+        // String operation errors
+        "42.concat(\"text\")",
+        "42.toUpper()",
+        "true.toLower()",
+        "123.substring(1, 2)",
+        // Type error edge cases
+        "Set{1,2,3}.select(x | x + 1)",
+        "Set{1,2,3}.reject(x | x * 2)",
+        "if 5 + 3 then 1 else 2 endif",
+        "let x = true in x + 5",
+        "Set{1,2,3} and true",
+        "true + false",
+        "\"hello\" < 5",
+        "not 42",
+        "\"true\" xor \"false\"");
   }
 
-  @Test
-  public void testDoubleLiteralType() {
-    Type type = getType("3.14");
-    assertEquals(Type.DOUBLE, type);
+  // ==================== Parameterized: expression → collection with element type
+  // ====================
+
+  @ParameterizedTest
+  @MethodSource("collectionElementTypeExpressions")
+  void testCollectionElementType(String expression, Type expectedElementType) {
+    Type type = getType(expression);
+    assertTrue(type.isCollection());
+    assertEquals(expectedElementType, type.getElementType());
   }
 
-  @Test
-  public void testNegativeIntegerType() {
-    Type type = getType("-42");
-    assertEquals(Type.INTEGER, type);
+  static Stream<Arguments> collectionElementTypeExpressions() {
+    return Stream.of(
+        // Collection literals
+        Arguments.of("Set{1, 2, 3}", Type.INTEGER),
+        Arguments.of("Set{\"a\", \"b\", \"c\"}", Type.STRING),
+        Arguments.of("Set{true, false}", Type.BOOLEAN),
+        Arguments.of("Set{42}", Type.INTEGER),
+        Arguments.of("Bag{1, 2, 2, 3}", Type.INTEGER),
+        // Collection operations
+        Arguments.of("Set{1, 2}.union(Set{3, 4})", Type.INTEGER),
+        // Iterators
+        Arguments.of("Set{1, 2, 3, 4}.select(x | x > 2)", Type.INTEGER),
+        Arguments.of("Set{1, 2, 3, 4}.reject(x | x > 2)", Type.INTEGER),
+        Arguments.of("Set{1, 2, 3}.collect(x | x * 2)", Type.INTEGER),
+        Arguments.of("Set{1, 2, 3}.collect(x | x > 1)", Type.BOOLEAN),
+        Arguments.of("Set{1, 2}.collect(x | \"item\")", Type.STRING),
+        Arguments.of("Set{1, 2, 3}.select(x | x > 1).select(y | y < 3)", Type.INTEGER),
+        Arguments.of("Set{1, 2, 3}.select(x | x > 1).collect(y | y * 2)", Type.INTEGER),
+        Arguments.of("Set{1, 2, 3}.collect(x | x > 1).select(b | b)", Type.BOOLEAN),
+        // Let with collection
+        Arguments.of("let threshold = 5 in Set{1, 2, 10}.select(x | x > threshold)", Type.INTEGER),
+        // If with collection
+        Arguments.of("if true then Set{1, 2} else Set{3, 4} endif", Type.INTEGER),
+        // Complex iterator nesting
+        Arguments.of("Set{1,2,3,4,5}.select(x|x>1).select(y|y<5).select(z|z!=3)", Type.INTEGER),
+        Arguments.of("Set{1,2,3}.collect(x | if x > 1 then x * 2 else x endif)", Type.INTEGER));
   }
 
-  @Test
-  public void testNegativeDoubleType() {
-    Type type = getType("-3.14");
-    assertEquals(Type.DOUBLE, type);
-  }
+  // ==================== Standalone tests with complex assertions ====================
 
   @Test
-  public void testEmptyStringType() {
-    Type type = getType("\"\"");
-    assertEquals(Type.STRING, type);
-  }
-
-  // ==================== Arithmetic Operations ====================
-
-  @Test
-  public void testIntegerAdditionType() {
-    Type type = getType("5 + 3");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testIntegerSubtractionType() {
-    Type type = getType("10 - 3");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testIntegerMultiplicationType() {
-    Type type = getType("4 * 7");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testIntegerDivisionType() {
-    Type type = getType("20 / 4");
-    assertEquals(Type.DOUBLE, type);
-  }
-
-  @Test
-  public void testDoubleAdditionType() {
-    Type type = getType("3.5 + 2.1");
-    assertEquals(Type.DOUBLE, type);
-  }
-
-  @Test
-  public void testMixedIntegerDoubleAdditionType() {
-    Type type = getType("5 + 3.14");
-    assertEquals(Type.DOUBLE, type);
-  }
-
-  @Test
-  public void testMixedDoubleIntegerAdditionType() {
-    Type type = getType("3.14 + 5");
-    assertEquals(Type.DOUBLE, type);
-  }
-
-  @Test
-  public void testChainedArithmeticType() {
-    Type type = getType("1 + 2 + 3");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testComplexArithmeticType() {
-    Type type = getType("(5 + 3) * 2 - 1");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testArithmeticWithNegativesType() {
-    Type type = getType("-5 + 10");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testInvalidStringPlusIntegerError() {
-    assertTypeError("\"text\" + 5");
-  }
-
-  @Test
-  public void testInvalidIntegerPlusStringError() {
-    assertTypeError("5 + \"text\"");
-  }
-
-  @Test
-  public void testInvalidBooleanPlusIntegerError() {
-    assertTypeError("true + 5");
-  }
-
-  @Test
-  public void testInvalidStringMultiplyError() {
-    assertTypeError("\"hello\" * 3");
-  }
-
-  // ==================== Comparison Operations ====================
-
-  @Test
-  public void testEqualityComparisonType() {
-    Type type = getType("5 == 3");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testInequalityComparisonType() {
-    Type type = getType("5 != 3");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testLessThanComparisonType() {
-    Type type = getType("5 < 10");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testGreaterThanComparisonType() {
-    Type type = getType("10 > 5");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testLessOrEqualComparisonType() {
-    Type type = getType("5 <= 10");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testGreaterOrEqualComparisonType() {
-    Type type = getType("10 >= 5");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testStringEqualityType() {
-    Type type = getType("\"hello\" == \"world\"");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testBooleanEqualityType() {
-    Type type = getType("true == false");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testDoubleComparisonType() {
-    Type type = getType("3.14 < 2.71");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testMixedIntegerDoubleComparisonType() {
-    Type type = getType("5 < 3.14");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testInvalidIntegerStringComparisonError() {
-    assertTypeError("5 < \"text\"");
-  }
-
-  @Test
-  public void testInvalidBooleanIntegerComparisonError() {
-    assertTypeError("true < 5");
-  }
-
-  // ==================== Boolean Operations ====================
-
-  @Test
-  public void testLogicalAndType() {
-    Type type = getType("true and false");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testLogicalOrType() {
-    Type type = getType("true or false");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testLogicalXorType() {
-    Type type = getType("true xor false");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testLogicalNotType() {
-    Type type = getType("not true");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testComplexBooleanExpressionType() {
-    Type type = getType("(true and false) or (not true)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testChainedAndType() {
-    Type type = getType("true and true and false");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testChainedOrType() {
-    Type type = getType("false or false or true");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testComparisonInBooleanExpressionType() {
-    Type type = getType("(5 > 3) and (10 < 20)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testInvalidIntegerAndBooleanError() {
-    assertTypeError("5 and true");
-  }
-
-  @Test
-  public void testInvalidBooleanAndIntegerError() {
-    assertTypeError("true and 5");
-  }
-
-  @Test
-  public void testInvalidStringOrBooleanError() {
-    assertTypeError("\"text\" or true");
-  }
-
-  @Test
-  public void testInvalidNotIntegerError() {
-    assertTypeError("not 5");
-  }
-
-  // ==================== Collection Literals ====================
-
-  @Test
-  public void testEmptySetType() {
+  void testEmptySetType() {
     Type type = getType("Set{}");
     assertNotNull(type);
     assertTrue(type.isCollection());
   }
 
   @Test
-  public void testIntegerSetType() {
-    Type type = getType("Set{1, 2, 3}");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testStringSetType() {
-    Type type = getType("Set{\"a\", \"b\", \"c\"}");
-    assertTrue(type.isCollection());
-    assertEquals(Type.STRING, type.getElementType());
-  }
-
-  @Test
-  public void testBooleanSetType() {
-    Type type = getType("Set{true, false}");
-    assertTrue(type.isCollection());
-    assertEquals(Type.BOOLEAN, type.getElementType());
-  }
-
-  @Test
-  public void testSingleElementSetType() {
-    Type type = getType("Set{42}");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testSequenceLiteralType() {
+  void testSequenceLiteralType() {
     Type type = getType("Sequence{1, 2, 3}");
     assertTrue(type.isCollection());
     assertTrue(type.isOrdered());
@@ -362,14 +306,7 @@ public class TypeCheckerTest extends DummyTestSpecification {
   }
 
   @Test
-  public void testBagLiteralType() {
-    Type type = getType("Bag{1, 2, 2, 3}");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testOrderedSetLiteralType() {
+  void testOrderedSetLiteralType() {
     Type type = getType("OrderedSet{1, 2, 3}");
     assertTrue(type.isCollection());
     assertTrue(type.isOrdered());
@@ -377,468 +314,19 @@ public class TypeCheckerTest extends DummyTestSpecification {
     assertEquals(Type.INTEGER, type.getElementType());
   }
 
-  // ==================== Collection Operations ====================
-
-  @Test
-  public void testSizeOperationType() {
-    Type type = getType("Set{1, 2, 3}.size()");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testIsEmptyOperationType() {
-    Type type = getType("Set{1, 2}.isEmpty()");
-    assertEquals(Type.BOOLEAN, type.getElementType());
-  }
-
-  @Test
-  public void testNotEmptyOperationType() {
-    Type type = getType("Set{1, 2}.notEmpty()");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testIncludesOperationType() {
-    Type type = getType("Set{1, 2, 3}.includes(2)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testExcludesOperationType() {
-    Type type = getType("Set{1, 2, 3}.excludes(5)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testUnionOperationType() {
-    Type type = getType("Set{1, 2}.union(Set{3, 4})");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testChainedSizeType() {
-    Type type = getType("Set{Set{1}}.size()");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  // ==================== Iterator Expressions ====================
-
-  @Test
-  public void testSelectIteratorType() {
-    Type type = getType("Set{1, 2, 3, 4}.select(x | x > 2)");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testRejectIteratorType() {
-    Type type = getType("Set{1, 2, 3, 4}.reject(x | x > 2)");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testCollectIteratorType() {
-    Type type = getType("Set{1, 2, 3}.collect(x | x * 2)");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testCollectBooleanType() {
-    Type type = getType("Set{1, 2, 3}.collect(x | x > 1)");
-    assertTrue(type.isCollection());
-    assertEquals(Type.BOOLEAN, type.getElementType());
-  }
-
-  @Test
-  public void testCollectStringType() {
-    Type type = getType("Set{1, 2}.collect(x | \"item\")");
-    assertTrue(type.isCollection());
-    assertEquals(Type.STRING, type.getElementType());
-  }
-
-  @Test
-  public void testForAllIteratorType() {
-    Type type = getType("Set{1, 2, 3}.forAll(x | x > 0)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testExistsIteratorType() {
-    Type type = getType("Set{1, 2, 3}.exists(x | x > 2)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testNestedSelectType() {
-    Type type = getType("Set{1, 2, 3}.select(x | x > 1).select(y | y < 3)");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testSelectThenCollectType() {
-    Type type = getType("Set{1, 2, 3}.select(x | x > 1).collect(y | y * 2)");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testCollectThenSelectType() {
-    Type type = getType("Set{1, 2, 3}.collect(x | x > 1).select(b | b)");
-    assertTrue(type.isCollection());
-    assertEquals(Type.BOOLEAN, type.getElementType());
-  }
-
-  @Test
-  public void testForAllNonBooleanBodyError() {
-    assertTypeError("Set{1, 2, 3}.forAll(x | x * 2)");
-  }
-
-  @Test
-  public void testExistsNonBooleanBodyError() {
-    assertTypeError("Set{1, 2, 3}.exists(x | x + 5)");
-  }
-
-  // ==================== Let Expressions ====================
-
-  @Test
-  public void testSimpleLetIntegerType() {
-    Type type = getType("let x = 5 in x + 10");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testSimpleLetStringType() {
-    Type type = getType("let s = \"hello\" in s.concat(\" world\")");
-    assertEquals(Type.STRING, type);
-  }
-
-  @Test
-  public void testSimpleLetBooleanType() {
-    Type type = getType("let b = true in b and false");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testLetWithArithmeticType() {
-    Type type = getType("let x = 5 in let y = 10 in x + y");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testLetWithComparisonType() {
-    Type type = getType("let x = 5 in x > 3");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testLetWithCollectionType() {
-    Type type = getType("let s = Set{1, 2, 3} in s.size()");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testNestedLetType() {
-    Type type = getType("let x = 5 in (let y = x + 10 in y * 2)");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testLetShadowingType() {
-    Type type = getType("let x = 5 in (let x = 10 in x)");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testLetInIteratorType() {
-    Type type = getType("let threshold = 5 in Set{1, 2, 10}.select(x | x > threshold)");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testLetIntegerUsedAsStringError() {
-    assertTypeError("let x = 5 in x.concat(\"text\")");
-  }
-
-  @Test
-  public void testLetStringUsedInArithmeticError() {
-    assertTypeError("let s = \"hello\" in s + 5");
-  }
-
-  @Test
-  public void testLetBooleanUsedInArithmeticError() {
-    assertTypeError("let b = true in b * 2");
-  }
-
-  // ==================== If-Then-Else ====================
-
-  @Test
-  public void testSimpleIfThenElseIntegerType() {
-    Type type = getType("if true then 5 else 10 endif");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testSimpleIfThenElseStringType() {
-    Type type = getType("if false then \"yes\" else \"no\" endif");
-    assertEquals(Type.STRING, type);
-  }
-
-  @Test
-  public void testSimpleIfThenElseBooleanType() {
-    Type type = getType("if true then true else false endif");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testIfWithComparisonConditionType() {
-    Type type = getType("if 5 > 3 then 100 else 0 endif");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testIfWithBooleanOperationConditionType() {
-    Type type = getType("if true and false then 1 else 2 endif");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testNestedIfThenElseType() {
-    Type type = getType("if true then (if false then 1 else 2 endif) else 3 endif");
-    assertEquals(Type.INTEGER, type);
+  @ParameterizedTest
+  @MethodSource("isEmptyBooleanElementExpressions")
+  void testIsEmptyTypeReturnsBooleanElement(String expr) {
+    assertEquals(Type.BOOLEAN, getType(expr).getElementType());
   }
 
-  @Test
-  public void testIfWithArithmeticBranchesType() {
-    Type type = getType("if true then 5 + 3 else 10 * 2 endif");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testIfWithCollectionType() {
-    Type type = getType("if true then Set{1, 2} else Set{3, 4} endif");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testIfNonBooleanConditionError() {
-    assertTypeError("if 5 then 10 else 20 endif");
-  }
-
-  @Test
-  public void testIfStringConditionError() {
-    assertTypeError("if \"yes\" then 1 else 2 endif");
-  }
-
-  @Test
-  public void testIfIncompatibleBranchesError() {
-    assertTypeError("if true then 5 else \"text\" endif");
-  }
-
-  @Test
-  public void testIfIntegerBooleanBranchesError() {
-    assertTypeError("if true then 42 else true endif");
-  }
-
-  @Test
-  public void testIfStringBooleanBranchesError() {
-    assertTypeError("if false then \"hello\" else false endif");
-  }
-
-  // ==================== String Operations ====================
-
-  @Test
-  public void testConcatOperationType() {
-    Type type = getType("\"hello\".concat(\" world\")");
-    assertEquals(Type.STRING, type);
-  }
-
-  @Test
-  public void testToUpperOperationType() {
-    Type type = getType("\"hello\".toUpper()");
-    assertEquals(Type.STRING, type);
-  }
-
-  @Test
-  public void testToLowerOperationType() {
-    Type type = getType("\"HELLO\".toLower()");
-    assertEquals(Type.STRING, type);
-  }
-
-  @Test
-  public void testSubstringOperationType() {
-    Type type = getType("\"hello\".substring(1, 3)");
-    assertEquals(Type.STRING, type);
-  }
-
-  @Test
-  public void testChainedStringOperationsType() {
-    Type type = getType("\"hello\".toUpper().concat(\" WORLD\")");
-    assertEquals(Type.STRING, type);
-  }
-
-  @Test
-  public void testConcatOnIntegerError() {
-    assertTypeError("42.concat(\"text\")");
-  }
-
-  @Test
-  public void testToUpperOnIntegerError() {
-    assertTypeError("42.toUpper()");
-  }
-
-  @Test
-  public void testToLowerOnBooleanError() {
-    assertTypeError("true.toLower()");
-  }
-
-  @Test
-  public void testSubstringOnIntegerError() {
-    assertTypeError("123.substring(1, 2)");
-  }
-
-  // ==================== Parenthesized Expressions ====================
-
-  @Test
-  public void testParenthesizedIntegerType() {
-    Type type = getType("(42)");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testParenthesizedArithmeticType() {
-    Type type = getType("(5 + 3) * 2");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testParenthesizedBooleanType() {
-    Type type = getType("(true and false) or true");
-    assertEquals(Type.BOOLEAN, type);
+  static Stream<String> isEmptyBooleanElementExpressions() {
+    return Stream.of(
+        "Set{1, 2}.isEmpty()", "Set{}.isEmpty()", "Set{1,2,3}.reject(x | x > 5).isEmpty()");
   }
-
-  @Test
-  public void testNestedParenthesesType() {
-    Type type = getType("((5 + 3))");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testParenthesizedComparisonType() {
-    Type type = getType("(5 > 3)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  // ==================== Complex Expressions ====================
-
-  @Test
-  public void testComplexNestedExpression() {
-    Type type = getType("let x = Set{1, 2, 3}.select(n | n > 1) in x.size()");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testComplexChainedOperations() {
-    Type type = getType("Set{1, 2, 3, 4}.select(x | x > 1).collect(y | y * 2).includes(4)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testComplexIfWithIterators() {
-    Type type = getType("if Set{1, 2, 3}.forAll(x | x > 0) then 100 else 0 endif");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testComplexLetWithMultipleBindings() {
-    Type type = getType("let x = 5 in let y = 10 in let z = x + y in z * 2");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testComplexBooleanWithComparisons() {
-    Type type = getType("(5 > 3 and 10 < 20) or (false and true)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  // ==================== Edge Cases ====================
-
-  @Test
-  public void testZeroIntegerType() {
-    Type type = getType("0");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testZeroDoubleType() {
-    Type type = getType("0.0");
-    assertEquals(Type.DOUBLE, type);
-  }
-
-  @Test
-  public void testLargeIntegerType() {
-    Type type = getType("999999999");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testVerySmallDoubleType() {
-    Type type = getType("0.0001");
-    assertEquals(Type.DOUBLE, type);
-  }
-
-  @Test
-  public void testSingleCharStringType() {
-    Type type = getType("\"a\"");
-    assertEquals(Type.STRING, type);
-  }
-
-  @Test
-  public void testStringWithSpecialCharsType() {
-    Type type = getType("\"hello\\nworld\"");
-    assertEquals(Type.STRING, type);
-  }
-
-  @Test
-  public void testDivisionByZeroType() {
-    // Type checking doesn't catch runtime errors, should type correctly
-    Type type = getType("10 / 0");
-    assertEquals(Type.DOUBLE, type);
-  }
-
-  @Test
-  public void testEmptyCollectionOperationType() {
-    Type type = getType("Set{}.isEmpty()");
-    assertEquals(Type.BOOLEAN, type.getElementType());
-  }
-
-  @Test
-  public void testSingleElementCollectionSizeType() {
-    Type type = getType("Set{42}.size()");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testIdentityComparisonType() {
-    Type type = getType("5 == 5");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testNotEqualsIdentityType() {
-    Type type = getType("5 != 5");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  // ==================== Nested Collection Types ====================
 
   @Test
-  public void testNestedSetType() {
+  void testNestedSetType() {
     Type type = getType("Set{Set{1, 2}}");
     assertTrue(type.isCollection());
     assertTrue(type.getElementType().isCollection());
@@ -846,303 +334,37 @@ public class TypeCheckerTest extends DummyTestSpecification {
   }
 
   @Test
-  public void testCollectToNestedCollectionType() {
+  void testCollectToNestedCollectionType() {
     Type type = getType("Set{1, 2}.collect(x | Set{x})");
     assertTrue(type.isCollection());
     assertTrue(type.getElementType().isCollection());
   }
 
-  // ==================== Multiple Let Bindings ====================
-
   @Test
-  public void testMultipleLetBindingsType() {
-    Type type = getType("let x = 5, y = 10 in x + y");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testLetBindingDependencyType() {
-    Type type = getType("let x = 5, y = x + 10 in y");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testLetBindingDifferentTypesType() {
-    Type type = getType("let x = 5, s = \"hello\" in s");
-    assertEquals(Type.STRING, type);
-  }
-
-  // ==================== Complex Iterator Nesting ====================
-
-  @Test
-  public void testTripleNestedSelectType() {
-    Type type = getType("Set{1,2,3,4,5}.select(x|x>1).select(y|y<5).select(z|z!=3)");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testSelectWithLetType() {
-    Type type = getType("let threshold = 5 in Set{1,2,10}.select(x | x > threshold)");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testCollectWithComplexBodyType() {
-    Type type = getType("Set{1,2,3}.collect(x | if x > 1 then x * 2 else x endif)");
-    assertTrue(type.isCollection());
-    assertEquals(Type.INTEGER, type.getElementType());
-  }
-
-  @Test
-  public void testForAllWithLetType() {
-    Type type = getType("let minimum = 0 in Set{1,2,3}.forAll(x | x > minimum)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testExistsWithComparisonType() {
-    Type type = getType("Set{1,2,3}.exists(x | x == 2)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  // ==================== Nested If-Then-Else ====================
-
-  @Test
-  public void testDoubleNestedIfType() {
-    Type type =
-        getType(
-            "if true then (if false then 1 else 2 endif) else (if true then 3 else 4 endif) endif");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testIfWithLetInConditionType() {
-    Type type = getType("if let x = 5 in x > 3 then 100 else 0 endif");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testIfWithIteratorInConditionType() {
-    Type type = getType("if Set{1,2,3}.forAll(x | x > 0) then \"yes\" else \"no\" endif");
-    assertEquals(Type.STRING, type);
-  }
-
-  // ==================== Collection Operation Chaining ====================
-
-  @Test
-  public void testSizeAfterSelectType() {
-    Type type = getType("Set{1,2,3,4}.select(x | x > 2).size()");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testIsEmptyAfterRejectType() {
-    Type type = getType("Set{1,2,3}.reject(x | x > 5).isEmpty()");
-    assertEquals(Type.BOOLEAN, type.getElementType());
-  }
-
-  @Test
-  public void testIncludesAfterCollectType() {
-    Type type = getType("Set{1,2,3}.collect(x | x * 2).includes(4)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testNotEmptyAfterSelectType() {
-    Type type = getType("Set{1,2,3}.select(x | x > 1).notEmpty()");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  // ==================== Boolean Expression Complexity ====================
-
-  @Test
-  public void testComplexBooleanWithNotType() {
-    Type type = getType("not (true and false) or (true xor false)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testBooleanWithMultipleComparisonsType() {
-    Type type = getType("(5 > 3) and (10 < 20) and (\"a\" == \"a\")");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testBooleanWithIteratorResultsType() {
-    Type type = getType("Set{1,2,3}.forAll(x|x>0) and Set{4,5}.exists(y|y==4)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  // ==================== String Operation Chaining ====================
-
-  @Test
-  public void testTripleStringChainType() {
-    Type type = getType("\"hello\".toUpper().concat(\" WORLD\").toLower()");
-    assertEquals(Type.STRING, type);
-  }
-
-  @Test
-  public void testStringConcatMultipleType() {
-    Type type = getType("\"a\".concat(\"b\").concat(\"c\")");
-    assertEquals(Type.STRING, type);
-  }
-
-  // ==================== Arithmetic Expression Complexity ====================
-
-  @Test
-  public void testComplexArithmeticPrecedenceType() {
-    Type type = getType("5 + 3 * 2 - 1");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testArithmeticWithParenthesesType() {
-    Type type = getType("(5 + 3) * (2 - 1)");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testMixedArithmeticChainType() {
-    Type type = getType("5 + 3.14 - 2.0 * 1.5");
-    assertEquals(Type.DOUBLE, type);
-  }
-
-  @Test
-  public void testNegativeInArithmeticType() {
-    Type type = getType("-5 + 10 - (-3)");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  // ==================== Type Error Edge Cases ====================
-
-  @Test
-  public void testSelectNonBooleanBodyError() {
-    assertTypeError("Set{1,2,3}.select(x | x + 1)");
-  }
-
-  @Test
-  public void testRejectNonBooleanBodyError() {
-    assertTypeError("Set{1,2,3}.reject(x | x * 2)");
-  }
-
-  @Test
-  public void testIfConditionFromArithmeticError() {
-    assertTypeError("if 5 + 3 then 1 else 2 endif");
-  }
-
-  @Test
-  public void testLetUsedWithWrongTypeError() {
-    assertTypeError("let x = true in x + 5");
-  }
-
-  @Test
-  public void testBooleanOperationOnCollectionError() {
-    assertTypeError("Set{1,2,3} and true");
-  }
-
-  @Test
-  public void testArithmeticOnBooleanError() {
-    assertTypeError("true + false");
-  }
-
-  @Test
-  public void testStringComparisonWithNumberError() {
-    assertTypeError("\"hello\" < 5");
-  }
-
-  @Test
-  public void testNotOnIntegerError() {
-    assertTypeError("not 42");
-  }
-
-  @Test
-  public void testXorOnStringError() {
-    assertTypeError("\"true\" xor \"false\"");
-  }
-
-  // ==================== Collection Type Preservation ====================
-
-  @Test
-  public void testSelectPreservesSetType() {
+  void testSelectPreservesSetType() {
     Type type = getType("Set{1,2,3}.select(x | x > 1)");
     assertTrue(type.isCollection());
     assertTrue(type.isUnique());
   }
 
   @Test
-  public void testRejectPreservesSequenceType() {
+  void testRejectPreservesSequenceType() {
     Type type = getType("Sequence{1,2,3}.reject(x | x > 5)");
     assertTrue(type.isCollection());
     assertTrue(type.isOrdered());
   }
 
   @Test
-  public void testCollectFromSetToBagType() {
+  void testCollectFromSetToBagType() {
     Type type = getType("Set{1,2,3}.collect(x | x * 2)");
     assertTrue(type.isCollection());
     // collect from Set produces Bag
   }
 
-  // ==================== Comparison Operation Variations ====================
-
   @Test
-  public void testStringInequalityType() {
-    Type type = getType("\"hello\" != \"world\"");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testBooleanInequalityType() {
-    Type type = getType("true != false");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testDoubleLessOrEqualType() {
-    Type type = getType("3.14 <= 2.71");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testDoubleGreaterOrEqualType() {
-    Type type = getType("3.14 >= 2.71");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  // ==================== Empty Collection Edge Cases ====================
-
-  @Test
-  public void testEmptySetSizeType() {
-    Type type = getType("Set{}.size()");
-    assertEquals(Type.INTEGER, type);
-  }
-
-  @Test
-  public void testEmptySequenceNotEmptyType() {
-    Type type = getType("Sequence{}.notEmpty()");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testSelectFromEmptySetType() {
+  void testSelectFromEmptySetType() {
     Type type = getType("Set{}.select(x | x > 0)");
     assertTrue(type.isCollection());
-  }
-
-  // ==================== Parenthesized Complex Expressions ====================
-
-  @Test
-  public void testParenthesizedBooleanComplexType() {
-    Type type = getType("((true and false) or true)");
-    assertEquals(Type.BOOLEAN, type);
-  }
-
-  @Test
-  public void testParenthesizedArithmeticComplexType() {
-    Type type = getType("((5 + 3) * 2) - ((10 / 2) + 1)");
-    assertEquals(Type.DOUBLE, type);
   }
 
   // ==================== Helper Methods ====================
@@ -1179,7 +401,7 @@ public class TypeCheckerTest extends DummyTestSpecification {
   private TypeCheckResult typeCheckWithErrors(String input, ErrorCollector errors) {
     ParseTree tree = parse(input);
 
-    MetamodelWrapperInterface dummySpec = buildDummySpec();
+    ModelAccess dummySpec = buildDummySpec();
 
     SymbolTable symbolTable = new SymbolTableImpl(dummySpec);
     ScopeAnnotator scopeAnnotator = new ScopeAnnotator();
@@ -1201,7 +423,8 @@ public class TypeCheckerTest extends DummyTestSpecification {
 
   @Override
   protected ParseTree parse(String input) {
-    CommonTokenStream tokens = new CommonTokenStream(new OCLLexer(CharStreams.fromString(input)));
-    return new OCLParser(tokens).infixedExpCS();
+    CommonTokenStream tokens =
+        new CommonTokenStream(new MultiModelOCLLexer(CharStreams.fromString(input)));
+    return new MultiModelOCLParser(tokens).infixedExpCS();
   }
 }

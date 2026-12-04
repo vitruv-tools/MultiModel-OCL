@@ -1,41 +1,65 @@
+-- Example constraints across two metamodels:
+--   spaceMission    : Spacecraft (name, serialNumber, mass, operational, payloads)
+--   satelliteSystem : Satellite  (serialNumber, massKg, active)
+--
+-- The models in instances/ contain 3 satellites (serial numbers SC-002, SAT-099, SC-001) and
+-- 13 spacecraft. Several constraints are violated on purpose: most spacecraft have a serial
+-- number without a satellite, and some are not operational. "Expected" below gives the result
+-- for all files in instances/.
+
+
+-- Every spacecraft has a satellite with the same serial number (exists over another metamodel).
+-- Expected: violated by the 9 spacecraft whose serial number no satellite has.
 context spaceMission::Spacecraft inv serialNumberMatch:
   satelliteSystem::Satellite.allInstances().exists(sat |
     sat.serialNumber == self.serialNumber
   )
 
+-- A satellite with the same mass as the spacecraft is active exactly when the spacecraft is
+-- operational (forAll with implies).
+-- Expected: satisfied.
 context spaceMission::Spacecraft inv massConsistency:
   satelliteSystem::Satellite.allInstances().forAll(sat |
     sat.massKg == self.mass implies sat.active == self.operational
-  ) 
+  )
 
+-- There are at least two satellites (size of a collection).
+-- Expected: satisfied.
 context spaceMission::Spacecraft inv minSatelliteCount:
   satelliteSystem::Satellite.allInstances().size() >= 2
 
-
-
+-- The satellites have a positive total mass (collect and sum).
+-- Expected: satisfied.
 context spaceMission::Spacecraft inv totalMass:
   satelliteSystem::Satellite.allInstances().collect(sat |
     sat.massKg
   ).sum() > 0
 
+-- The satellites have a positive average mass (collect and avg).
+-- Expected: satisfied.
 context spaceMission::Spacecraft inv averageMass:
   satelliteSystem::Satellite.allInstances().collect(sat |
     sat.massKg
   ).avg() > 0
 
-
+-- The same check as serialNumberMatch, written with collect and includes.
+-- Expected: violated by the same 9 spacecraft.
 context spaceMission::Spacecraft inv serialInclusion:
   satelliteSystem::Satellite.allInstances().collect(sat |
     sat.serialNumber
   ).includes(self.serialNumber)
 
-
+-- The spacecraft has a satellite with its serial number and is operational (and).
+-- Expected: violated by the 9 spacecraft of serialNumberMatch and by Apollo2, which has a
+-- matching satellite but is not operational.
 context spaceMission::Spacecraft inv andLogic:
   satelliteSystem::Satellite.allInstances().exists(sat |
     sat.serialNumber == self.serialNumber
   ) and self.operational
 
-
+-- Some satellite has an operational spacecraft with the same serial number (nested exists over
+-- both metamodels; does not depend on self).
+-- Expected: satisfied.
 context spaceMission::Spacecraft inv nestedExists:
   satelliteSystem::Satellite.allInstances().exists(sat |
     spaceMission::Spacecraft.allInstances().exists(sc |
@@ -43,32 +67,45 @@ context spaceMission::Spacecraft inv nestedExists:
     )
   )
 
+-- Some satellite weighs more than half of the spacecraft (arithmetic in a comparison).
+-- Expected: satisfied.
 context spaceMission::Spacecraft inv arithmeticComparison:
   satelliteSystem::Satellite.allInstances().exists(sat |
     (sat.massKg * 2) > self.mass
   )
 
+-- A let binding names the satellites; a size is never negative, so this always holds.
+-- Expected: satisfied.
 context spaceMission::Spacecraft inv letBinding:
   let satellites = satelliteSystem::Satellite.allInstances() in
     satellites.size() >= 0
 
+-- With more than two satellites the spacecraft must be operational, otherwise it needs a
+-- positive mass (if-then-else).
+-- Expected: there are 3 satellites, so the then branch applies; violated by the 5 spacecraft
+-- that are not operational (Apollo in two files, Apollo2, Apollo3, Inactive-1).
 context spaceMission::Spacecraft inv conditional:
   if satelliteSystem::Satellite.allInstances().size() > 2
   then self.operational
   else self.mass > 0
   endif
 
+-- There is at least one satellite (notEmpty).
+-- Expected: satisfied.
 context spaceMission::Spacecraft inv satellitesNotEmpty:
-  satelliteSystem::Satellite.allInstances().isEmpty()
+  satelliteSystem::Satellite.allInstances().notEmpty()
 
+-- No satellite has the serial number "NONEXISTENT-999" (select and isEmpty).
+-- Expected: satisfied.
 context spaceMission::Spacecraft inv nonExistentEmpty:
   satelliteSystem::Satellite.allInstances().select(sat |
     sat.serialNumber == "NONEXISTENT-999"
   ).isEmpty()
-  
 
+-- An iterator with two variables ranges over pairs of satellites: at least one pair has
+-- different serial numbers. The context is Satellite, so it is checked for every satellite.
+-- Expected: satisfied.
 context satelliteSystem::Satellite inv selectWithTwoVariables:
-    satelliteSystem::Satellite.allInstances().select(s1, s2 |
-      s1.serialNumber != s2.serialNumber
+  satelliteSystem::Satellite.allInstances().select(s1, s2 |
+    s1.serialNumber != s2.serialNumber
   ).size() > 0
-

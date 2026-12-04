@@ -8,3 +8,7 @@ node_modules/.bin/**
 node_modules/@types/**
 node_modules/typescript/**
 node_modules/@vscode/vsce/**
+test/**
+tsconfig.test.json
+target/**
+pom.xml

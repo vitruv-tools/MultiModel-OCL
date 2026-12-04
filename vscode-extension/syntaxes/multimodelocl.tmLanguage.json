@@ -28,9 +28,6 @@
             "include": "#type-annotations"
         },
         {
-            "include": "#correspondence-operator"
-        },
-        {
             "include": "#enum-literal"
         },
         {
@@ -68,15 +65,30 @@
                     "comment": "@severity CRITICAL — keyword in gold, value in lighter gold",
                     "match": "(@severity)\\s+([A-Z]+)",
                     "captures": {
-                        "1": { "name": "storage.type.annotation.multimodelocl" },
-                        "2": { "name": "storage.type.annotation.value.multimodelocl" }
+                        "1": {
+                            "name": "storage.type.annotation.multimodelocl"
+                        },
+                        "2": {
+                            "name": "storage.type.annotation.value.multimodelocl"
+                        }
                     }
                 },
                 {
                     "comment": "@message \"...\" — keyword in gold, string keeps its own color",
                     "match": "(@message)\\b",
                     "captures": {
-                        "1": { "name": "storage.type.annotation.multimodelocl" }
+                        "1": {
+                            "name": "storage.type.annotation.multimodelocl"
+                        }
+                    }
+                },
+                {
+                    "comment": "self.attr@pre — pre-state postfix operator, matched before the generic operators/punctuation patterns so it isn't split into '@' + 'pre'",
+                    "match": "(@pre)\\b",
+                    "captures": {
+                        "1": {
+                            "name": "storage.type.annotation.multimodelocl"
+                        }
                     }
                 }
             ]
@@ -201,14 +213,6 @@
                 }
             ]
         },
-        "correspondence-operator": {
-            "patterns": [
-                {
-                    "name": "keyword.operator.correspondence.multimodelocl",
-                    "match": "~"
-                }
-            ]
-        },
         "enum-literal": {
             "match": "\\b([A-Z][A-Za-z0-9_]*)::([A-Z][A-Z0-9_]+)\\b",
             "captures": {
@@ -237,6 +241,16 @@
                 {
                     "name": "support.function.ocl.multimodelocl",
                     "match": "\\b(allInstances|oclIsKindOf|oclIsTypeOf|oclAsType|oclIsNew|oclIsUndefined|oclIsInvalid)\\b"
+                },
+                {
+                    "comment": "Linguistic navigation (#31): enter/leave the Ecore meta-level and the read-only mirror operations — keep in sync with MirrorOperations",
+                    "name": "support.function.meta.multimodelocl",
+                    "match": "\\b(introspect|element|eClass|eContainer|eContents|eAllContents|eContainingFeature|eGet|eIsSet|eIsProxy|eResource)\\b(?=\\s*\\()"
+                },
+                {
+                    "comment": "Shorthand #…# for linguistic navigation (#33): x.#eContainer()# = x.introspect().eContainer().element()",
+                    "name": "keyword.operator.meta.multimodelocl",
+                    "match": "#"
                 },
                 {
                     "name": "support.function.numeric.multimodelocl",

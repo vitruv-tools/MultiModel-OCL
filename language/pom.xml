@@ -15,27 +15,34 @@
     <packaging>jar</packaging>
 
     <name>MultiModelOCL language package</name>
-    <description>The language implementation of Multi-Model OCL</description>
+    <description>Parser, type checker and evaluator for OCL constraints across multiple EMF metamodels</description>
 
     <properties>
+        <!-- maven.compiler.source/target are overridden by the inherited maven.compiler.release=21
+             of tools.vitruv:parent; the code uses Java 21 features (record deconstruction and switch
+             pattern matching), so consumers must run on JDK 21+. -->
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
-        <antlr4.version>4.13.2</antlr4.version>
+        <!-- Tests tagged "slow" are skipped by default; the profile all-tests runs them too. -->
+        <excludedTestGroups>slow</excludedTestGroups>
     </properties>
 
     <repositories>
         <repository>
             <id>central</id>
+            <name>Maven Central</name>
             <url>https://repo.maven.apache.org/maven2</url>
         </repository>
     </repositories>
 
     <dependencies>
-        <!-- EMF -->
+        <dependency>
+            <groupId>org.antlr</groupId>
+            <artifactId>antlr4-runtime</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.eclipse.emf</groupId>
             <artifactId>org.eclipse.emf.common</artifactId>
-            <!-- explicitly declared: used directly, was only pulled transitively before -->
         </dependency>
         <dependency>
             <groupId>org.eclipse.emf</groupId>
@@ -45,11 +52,14 @@
             <groupId>org.eclipse.emf</groupId>
             <artifactId>org.eclipse.emf.ecore.xmi</artifactId>
         </dependency>
-
-        <!-- ANTLR4 runtime -->
         <dependency>
-            <groupId>org.antlr</groupId>
-            <artifactId>antlr4-runtime</artifactId>
+            <groupId>tools.vitruv.multimodelocl</groupId>
+            <artifactId>multimodelocl-allinstances</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.google.code.gson</groupId>
+            <artifactId>gson</artifactId>
         </dependency>
 
         <!-- Testing -->
@@ -60,25 +70,47 @@
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-engine</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter-params</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.platform</groupId>
+            <artifactId>junit-platform-commons</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>org.assertj</groupId>
             <artifactId>assertj-core</artifactId>
-            <version>3.27.7</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.awaitility</groupId>
+            <artifactId>awaitility</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Package dependency rules (ArchitectureTest) -->
+        <dependency>
+            <groupId>com.tngtech.archunit</groupId>
+            <artifactId>archunit</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>
 
     <build>
         <plugins>
-
-            <!-- 1. ANTLR4 - generiert OCLParser.java etc. -->
             <plugin>
                 <groupId>org.antlr</groupId>
                 <artifactId>antlr4-maven-plugin</artifactId>
-                <version>${antlr4.version}</version>
                 <executions>
                     <execution>
                         <id>generate-antlr</id>
@@ -96,7 +128,6 @@
                 </executions>
             </plugin>
 
-            <!-- 2. Build Helper - registriert generated-sources/antlr4 als Source Root -->
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>build-helper-maven-plugin</artifactId>
@@ -117,32 +148,19 @@
                 </executions>
             </plugin>
 
-            <!-- 3. JaCoCo -->
             <plugin>
-                <groupId>org.jacoco</groupId>
-                <artifactId>jacoco-maven-plugin</artifactId>
-                <version>0.8.16</version>
-                <executions>
-                    <execution>
-                        <goals>
-                            <goal>prepare-agent</goal>
-                        </goals>
-                    </execution>
-                    <execution>
-                        <id>report</id>
-                        <phase>test</phase>
-                        <goals>
-                            <goal>report</goal>
-                        </goals>
-                    </execution>
-                </executions>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-javadoc-plugin</artifactId>
+                <configuration>
+                    <!-- The ANTLR4 output directory must be on the sourcepath, otherwise
+                         MultiModelOCLParser etc. are invisible to javadoc. -->
+                    <sourcepath>${project.basedir}/src/main/java:${project.build.directory}/generated-sources/antlr4</sourcepath>
+                </configuration>
             </plugin>
 
-            <!-- 4. Surefire -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
-                <version>3.6.1</version>
                 <configuration>
                     <useModulePath>false</useModulePath>
                     <includes>
@@ -150,38 +168,19 @@
                         <include>**/*Tests.java</include>
                     </includes>
                     <printSummary>true</printSummary>
+                    <excludedGroups>${excludedTestGroups}</excludedGroups>
                 </configuration>
             </plugin>
 
-            <!-- 5. Exec -->
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
                 <version>3.8.0</version>
                 <configuration>
-                    <mainClass>tools.vitruv.multimodelocl.TestMain</mainClass>
-                </configuration>
-                <executions>
-                    <execution>
-                        <id>execute-mwe2-generate</id>
-                        <phase>none</phase>
-                    </execution>
-                </executions>
-            </plugin>
-
-            <!-- 6. Javadoc -->
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-javadoc-plugin</artifactId>
-                <version>3.12.0</version>
-                <configuration>
-                    <sourcepath>
-                        ${project.basedir}/src/main/java:${project.build.directory}/generated-sources/antlr4</sourcepath>
-                    <doclint>all,-missing</doclint>
+                    <mainClass>tools.vitruv.multimodelocl.cli.MultiModelOclCli</mainClass>
                 </configuration>
             </plugin>
 
-            <!-- 7. Shade Plugin (Fat JAR) -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
@@ -193,6 +192,11 @@
                             <goal>shade</goal>
                         </goals>
                         <configuration>
+                            <!-- The shaded CLI jar is attached under a classifier; the main artifact
+                                 stays the plain library jar that other modules depend on. -->
+                            <shadedArtifactAttached>true</shadedArtifactAttached>
+                            <shadedClassifierName>cli</shadedClassifierName>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
                             <filters>
                                 <filter>
                                     <artifact>*:*</artifact>
@@ -204,17 +208,23 @@
                                 </filter>
                             </filters>
                             <transformers>
-                                <transformer
-                                    implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
-                                    <mainClass>tools.vitruv.multimodelocl.cli.MultiModelOCLCLI</mainClass>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                                    <mainClass>tools.vitruv.multimodelocl.cli.MultiModelOclCli</mainClass>
                                 </transformer>
                             </transformers>
                         </configuration>
                     </execution>
                 </executions>
             </plugin>
-
         </plugins>
     </build>
 
+    <profiles>
+        <profile>
+            <id>all-tests</id>
+            <properties>
+                <excludedTestGroups>none</excludedTestGroups>
+            </properties>
+        </profile>
+    </profiles>
 </project>

@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -7,6 +7,7 @@
  *
  * SPDX-License-Identifier: EPL-2.0
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.lsp;
 
 import java.util.ArrayList;
@@ -20,8 +21,8 @@ import org.eclipse.lsp4j.InlayHintKind;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
-import tools.vitruv.multimodelocl.OCLParser;
-import tools.vitruv.multimodelocl.typechecker.Type;
+import tools.vitruv.multimodelocl.MultiModelOCLParser;
+import tools.vitruv.multimodelocl.types.Type;
 
 /**
  * Provides LSP {@code textDocument/inlayHint} responses.
@@ -72,32 +73,34 @@ final class InlayHintProvider {
     }
 
     void visit(ParseTree node) {
-      if (node == null) return;
+      if (node == null) {
+        return;
+      }
 
       // ── Let-variable type hint ──────────────────────────────────────────────
-      if (node instanceof OCLParser.VariableDeclarationContext ctx) {
+      if (node instanceof MultiModelOCLParser.VariableDeclarationContext ctx) {
         handleVarDecl(ctx);
       }
 
       // ── Iterator-variable type hints ───────────────────────────────────────
-      if (node instanceof OCLParser.SelectOpContext ctx) {
+      if (node instanceof MultiModelOCLParser.SelectOpContext ctx) {
         handleIteratorVars(ctx.iteratorVars, ctx.body);
       }
-      if (node instanceof OCLParser.RejectOpContext ctx) {
+      if (node instanceof MultiModelOCLParser.RejectOpContext ctx) {
         handleIteratorVars(ctx.iteratorVars, ctx.body);
       }
-      if (node instanceof OCLParser.CollectOpContext ctx) {
+      if (node instanceof MultiModelOCLParser.CollectOpContext ctx) {
         handleIteratorVars(ctx.iteratorVars, ctx.body);
       }
-      if (node instanceof OCLParser.ForAllOpContext ctx) {
+      if (node instanceof MultiModelOCLParser.ForAllOpContext ctx) {
         handleIteratorVars(ctx.iteratorVars, ctx.body);
       }
-      if (node instanceof OCLParser.ExistsOpContext ctx) {
+      if (node instanceof MultiModelOCLParser.ExistsOpContext ctx) {
         handleIteratorVars(ctx.iteratorVars, ctx.body);
       }
 
       // ── Property-navigation type hint (metaclass attributes) ───────────────
-      if (node instanceof OCLParser.PropertyNavContext ctx) {
+      if (node instanceof MultiModelOCLParser.PropertyNavContext ctx) {
         handlePropertyNav(ctx);
       }
 
@@ -109,9 +112,11 @@ final class InlayHintProvider {
 
     // ── Handlers ─────────────────────────────────────────────────────────────
 
-    private void handleVarDecl(OCLParser.VariableDeclarationContext ctx) {
+    private void handleVarDecl(MultiModelOCLParser.VariableDeclarationContext ctx) {
       // Only hint when the user wrote no explicit type annotation.
-      if (ctx.varType != null || ctx.varInit == null || ctx.varName == null) return;
+      if (ctx.varType != null || ctx.varInit == null || ctx.varName == null) {
+        return;
+      }
       Type t = resolveExpType(ctx.varInit);
       if (t != null && !t.isError()) {
         addHint(ctx.varName, ": " + t.getTypeName());
@@ -119,8 +124,10 @@ final class InlayHintProvider {
     }
 
     private void handleIteratorVars(
-        OCLParser.IteratorVarListContext varList, OCLParser.ExpCSContext body) {
-      if (varList == null || body == null) return;
+        MultiModelOCLParser.IteratorVarListContext varList, MultiModelOCLParser.ExpCSContext body) {
+      if (varList == null || body == null) {
+        return;
+      }
       for (TerminalNode idNode : varList.ID()) {
         String name = idNode.getText();
         // Derive type from the first usage of the variable in the body.
@@ -131,17 +138,27 @@ final class InlayHintProvider {
       }
     }
 
-    private void handlePropertyNav(OCLParser.PropertyNavContext ctx) {
-      if (ctx.propertyAccess() == null) return;
+    private void handlePropertyNav(MultiModelOCLParser.PropertyNavContext ctx) {
+      if (ctx.propertyAccess() == null) {
+        return;
+      }
       Token tok = ctx.propertyAccess().propertyName;
-      if (tok == null) return;
+      if (tok == null) {
+        return;
+      }
 
       // Prefer annotation on the nav-target context; fall back to property-access child.
       Type t = types.get(ctx);
-      if (t == null) t = types.get(ctx.propertyAccess());
-      if (t == null || t.isError()) return;
+      if (t == null) {
+        t = types.get(ctx.propertyAccess());
+      }
+      if (t == null || t.isError()) {
+        return;
+      }
 
-      if (!t.isCollection() && !t.isMetaclassType() && !t.isOptional()) return;
+      if (!t.isCollection() && !t.isMetaclassType() && !t.isOptional()) {
+        return;
+      }
 
       addHint(tok, ": " + t.getTypeName());
     }
@@ -152,13 +169,23 @@ final class InlayHintProvider {
      * Resolves the type of an {@code expCS} node. The expression tree has an extra level ({@code
      * expCS → infixedExpCS}) that the TypeCheckVisitor may annotate on either node.
      */
-    private Type resolveExpType(OCLParser.ExpCSContext ctx) {
-      if (ctx == null) return null;
+    private Type resolveExpType(MultiModelOCLParser.ExpCSContext ctx) {
+      if (ctx == null) {
+        return null;
+      }
       Type t = types.get(ctx);
-      if (t != null) return t;
+      if (t != null) {
+        return t;
+      }
       // expCS: infixedExpCS — try the single child
-      if (ctx.infixedExpCS() != null) {
-        t = types.get(ctx.infixedExpCS());
+      MultiModelOCLParser.InfixedExpCSContext infixed = ctx.infixedExpCS();
+      if (infixed != null) {
+        t = types.get(infixed);
+      }
+      // infixedExpCS: prefixedExpCS (# prefixedExpr) — the TypeCheckVisitor annotates only the
+      // prefixed node (e.g. primaryWithNav), so non-binary initialisers need one more level.
+      if (t == null && infixed instanceof MultiModelOCLParser.PrefixedExprContext prefixed) {
+        t = types.get(prefixed.prefixedExpCS());
       }
       return t;
     }
@@ -170,28 +197,39 @@ final class InlayHintProvider {
      * <p>This is more reliable than annotating the {@code iteratorVarList} node directly because
      * the TypeCheckVisitor puts the variable in scope and annotates its usage sites.
      */
+    @SuppressWarnings("java:S3776")
     private Type findFirstUsageType(ParseTree node, String varName) {
-      if (node == null) return null;
+      if (node == null) {
+        return null;
+      }
 
       // variableExpCS: varName=ID
-      if (node instanceof OCLParser.VariableExpCSContext ctx) {
-        if (ctx.varName != null && varName.equals(ctx.varName.getText())) {
-          Type t = types.get(ctx);
-          if (t != null && !t.isError()) return t;
+      if (node instanceof MultiModelOCLParser.VariableExpCSContext ctx
+          && ctx.varName != null
+          && varName.equals(ctx.varName.getText())) {
+        Type t = types.get(ctx);
+        if (t != null && !t.isError()) {
+          return t;
         }
       }
       // primaryExpCS alternative: # variable  →  wraps variableExpCS
-      if (node instanceof OCLParser.VariableContext ctx
+      if (node instanceof MultiModelOCLParser.VariableContext ctx
           && ctx.variableExpCS() != null
           && varName.equals(ctx.variableExpCS().varName.getText())) {
         Type t = types.get(ctx);
-        if (t == null) t = types.get(ctx.variableExpCS());
-        if (t != null && !t.isError()) return t;
+        if (t == null) {
+          t = types.get(ctx.variableExpCS());
+        }
+        if (t != null && !t.isError()) {
+          return t;
+        }
       }
 
       for (int i = 0; i < node.getChildCount(); i++) {
         Type found = findFirstUsageType(node.getChild(i), varName);
-        if (found != null) return found;
+        if (found != null) {
+          return found;
+        }
       }
       return null;
     }
@@ -199,12 +237,16 @@ final class InlayHintProvider {
     // ── Hint placement ────────────────────────────────────────────────────────
 
     private void addHint(Token tok, String label) {
-      if (tok == null) return;
+      if (tok == null) {
+        return;
+      }
       // ANTLR line is 1-based; LSP is 0-based.
       int line = tok.getLine() - 1;
       int col = tok.getCharPositionInLine() + tok.getText().length();
       Position pos = new Position(line, col);
-      if (!posInRange(pos)) return;
+      if (!posInRange(pos)) {
+        return;
+      }
 
       InlayHint hint = new InlayHint(pos, Either.forLeft(label));
       hint.setKind(InlayHintKind.Type);
@@ -213,16 +255,19 @@ final class InlayHintProvider {
     }
 
     private boolean posInRange(Position pos) {
-      if (range == null) return true;
+      if (range == null) {
+        return true;
+      }
       int line = pos.getLine();
       int col = pos.getCharacter();
       int sl = range.getStart().getLine();
       int sc = range.getStart().getCharacter();
       int el = range.getEnd().getLine();
       int ec = range.getEnd().getCharacter();
-      if (line < sl || (line == sl && col < sc)) return false;
-      if (line > el || (line == el && col > ec)) return false;
-      return true;
+      if (line < sl || (line == sl && col < sc)) {
+        return false;
+      }
+      return !(line > el || (line == el && col > ec));
     }
   }
 }

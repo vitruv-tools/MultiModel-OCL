@@ -1,10 +1,13 @@
-/*******************************************************************************.
- * Copyright (c) 2026 Max Oesterle.
+/* ******************************************************************************
+ * Copyright (c) 2026 Max Oesterle
+ *
  * This program and the accompanying materials are made available under the
  * terms of the Eclipse Public License 2.0 which is available at
  * https://www.eclipse.org/legal/epl-2.0/
+ *
  * SPDX-License-Identifier: EPL-2.0
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.lsp;
 
 import java.util.List;
@@ -18,13 +21,16 @@ import org.eclipse.emf.ecore.EClass;
 import org.eclipse.emf.ecore.EReference;
 import org.eclipse.emf.ecore.EStructuralFeature;
 import org.eclipse.lsp4j.Diagnostic;
+import org.eclipse.lsp4j.DiagnosticSeverity;
 import org.eclipse.lsp4j.Hover;
 import org.eclipse.lsp4j.MarkupContent;
 import org.eclipse.lsp4j.MarkupKind;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 import tools.vitruv.multimodelocl.lsp.OclOperationDocs.OperationDoc;
-import tools.vitruv.multimodelocl.typechecker.Type;
+import tools.vitruv.multimodelocl.typechecker.ClassOperationTyping;
+import tools.vitruv.multimodelocl.types.Type;
+import tools.vitruv.multimodelocl.types.UnionClasses;
 
 /**
  * Produces hover cards for OCL# tokens.
@@ -48,14 +54,23 @@ import tools.vitruv.multimodelocl.typechecker.Type;
  */
 public class HoverProvider {
 
+  private static final String MD_CODE_HEADER = "### `";
+
   /** Maximum number of inherited features shown before a "+N more" line is added. */
   private static final int MAX_INHERITED_SHOWN = 8;
 
   /**
-   * Returns a Hover for the token at {@code cursor}, or {@code null} if no hover info is available.
+   * Returns hover information for the given cursor position, if any.
+   *
+   * @param cursor the cursor position in the document
+   * @param analysis the current document analysis
+   * @return hover content, or {@code null} if nothing is hoverable at this position
    */
+  @SuppressWarnings("java:S3776")
   public Hover getHover(Position cursor, DocumentAnalysis analysis) {
-    if (analysis == null || analysis.getTree() == null) return null;
+    if (analysis == null || analysis.getTree() == null) {
+      return null;
+    }
 
     // ------------------------------------------------------------------
     // 0. Diagnostics take priority — if the cursor sits inside an error
@@ -72,7 +87,9 @@ public class HoverProvider {
     }
 
     ParseTree node = NodeFinder.findAt(analysis.getTree(), cursor.getLine(), cursor.getCharacter());
-    if (node == null) return null;
+    if (node == null) {
+      return null;
+    }
 
     // ------------------------------------------------------------------
     // 1. Annotation keywords (@severity / @message)
@@ -111,7 +128,9 @@ public class HoverProvider {
     // ------------------------------------------------------------------
     // 2. Walk up the parse tree looking for a type annotation
     // ------------------------------------------------------------------
-    if (analysis.getNodeTypes() == null) return null;
+    if (analysis.getNodeTypes() == null) {
+      return null;
+    }
 
     ParseTreeProperty<Type> nodeTypes = analysis.getNodeTypes();
     ParseTree current = node;
@@ -132,12 +151,15 @@ public class HoverProvider {
   }
 
   private static Hover buildEClassHover(EClass eClass) {
+    if (UnionClasses.isUnion(eClass)) {
+      return buildUnionHover(eClass);
+    }
     StringBuilder sb = new StringBuilder();
 
     String pkg = eClass.getEPackage() != null ? eClass.getEPackage().getName() : "?";
 
     // ── Header ──────────────────────────────────────────────────────────────
-    sb.append("### `").append(pkg).append("::").append(eClass.getName()).append("`");
+    sb.append(MD_CODE_HEADER).append(pkg).append("::").append(eClass.getName()).append("`");
     if (eClass.isInterface()) {
       sb.append(" *interface*");
     } else if (eClass.isAbstract()) {
@@ -175,7 +197,7 @@ public class HoverProvider {
     List<EStructuralFeature> inherited =
         eClass.getEAllStructuralFeatures().stream()
             .filter(f -> f.getEContainingClass() != eClass)
-            .collect(Collectors.toList());
+            .toList();
     if (!inherited.isEmpty()) {
       sb.append("\n**Inherited Features:**\n");
       int shown = Math.min(inherited.size(), MAX_INHERITED_SHOWN);
@@ -187,6 +209,32 @@ public class HoverProvider {
       }
     }
 
+    return hover(sb.toString());
+  }
+
+  /**
+   * Hover card of {@code self} in a context list {@code {A, B}} (#34): the member classes and the
+   * features that every member has with the same type.
+   */
+  private static Hover buildUnionHover(EClass union) {
+    Type type = Type.metaclassType(union);
+    StringBuilder sb = new StringBuilder(MD_CODE_HEADER).append(type).append("`\n\n");
+    sb.append("Context list · an instance of one of:");
+    for (EClass member : UnionClasses.members(union)) {
+      String pkg = member.getEPackage() != null ? member.getEPackage().getName() : "?";
+      sb.append("\n- `").append(pkg).append("::").append(member.getName()).append('`');
+    }
+    sb.append("\n\n**Shared features** (same type in every class):\n");
+    boolean any = false;
+    for (EStructuralFeature f : union.getEStructuralFeatures()) {
+      if (ClassOperationTyping.unionFeatureError(type, f.getName()) == null) {
+        sb.append(featureLine(f)).append('\n');
+        any = true;
+      }
+    }
+    if (!any) {
+      sb.append("*none*\n");
+    }
     return hover(sb.toString());
   }
 
@@ -216,10 +264,18 @@ public class HoverProvider {
   private static String multiplicity(EStructuralFeature f) {
     int lo = f.getLowerBound();
     int hi = f.getUpperBound();
-    if (lo == 1 && hi == 1) return "[1]";
-    if (lo == 0 && hi == 1) return "[0..1]";
-    if (lo == 0 && hi == -1) return "[0..*]";
-    if (lo == 1 && hi == -1) return "[1..*]";
+    if (lo == 1 && hi == 1) {
+      return "[1]";
+    }
+    if (lo == 0 && hi == 1) {
+      return "[0..1]";
+    }
+    if (lo == 0 && hi == -1) {
+      return "[0..*]";
+    }
+    if (lo == 1 && hi == -1) {
+      return "[1..*]";
+    }
     return "[" + lo + ".." + (hi == -1 ? "*" : hi) + "]";
   }
 
@@ -232,7 +288,9 @@ public class HoverProvider {
     for (EAnnotation ann : annotations) {
       if ("http://www.eclipse.org/emf/2002/GenModel".equals(ann.getSource())) {
         String doc = ann.getDetails().get("documentation");
-        if (doc != null && !doc.isBlank()) return doc.strip();
+        if (doc != null && !doc.isBlank()) {
+          return doc.strip();
+        }
       }
     }
     return null;
@@ -241,7 +299,7 @@ public class HoverProvider {
   private static Hover buildOperationHover(OperationDoc doc) {
     StringBuilder sb = new StringBuilder();
 
-    sb.append("### `").append(doc.signature()).append("`\n\n");
+    sb.append(MD_CODE_HEADER).append(doc.signature()).append("`\n\n");
     sb.append(doc.description()).append("\n");
 
     if (!doc.params().isEmpty()) {
@@ -269,7 +327,10 @@ public class HoverProvider {
     StringBuilder sb = new StringBuilder();
     sb.append("**Type:** `").append(type.getTypeName()).append("`");
 
-    if (type.isCollection()) {
+    String explanation = MirrorDocs.typeExplanation(type);
+    if (explanation != null) {
+      sb.append("\n\n").append(explanation);
+    } else if (type.isCollection()) {
       sb.append("\n\n*Collection — use `.select`, `.reject`, `.collect`, …*");
     } else if (type.isOptional()) {
       sb.append("\n\n*Optional value — may be absent*");
@@ -283,7 +344,7 @@ public class HoverProvider {
   private static Hover buildAnnotationHover(
       String keyword, String description, String details, String example) {
     String md =
-        "### `"
+        MD_CODE_HEADER
             + keyword
             + "`\n\n"
             + description
@@ -299,46 +360,37 @@ public class HoverProvider {
   private static Hover buildDiagnosticHover(List<Diagnostic> hits) {
     StringBuilder sb = new StringBuilder();
     for (Diagnostic d : hits) {
-      String icon =
-          switch (d.getSeverity()) {
-            case Error -> "$(error)";
-            case Warning -> "$(warning)";
-            default -> "$(info)";
-          };
-      sb.append(icon).append(" **").append(diagnosticMessageText(d)).append("**\n\n");
+      sb.append(severityIcon(d.getSeverity()))
+          .append(" **")
+          .append(d.getMessage().getLeft())
+          .append("**\n\n");
     }
     return hover(sb.toString().stripTrailing());
   }
 
-  /**
-   * Extracts the plain text of a diagnostic's message.
-   *
-   * <p>{@link Diagnostic#getMessage()} returns {@code Either<String, MarkupContent>} — appending
-   * that {@code Either} directly (e.g. via {@code StringBuilder.append}) prints its {@code
-   * toString()} ("Either [left=..., right=null]") instead of the actual text. All diagnostics
-   * constructed by this language server use the plain-{@code String} constructor, so the value is
-   * always on the left; the {@code MarkupContent} branch is handled defensively in case that ever
-   * changes.
-   */
-  private static String diagnosticMessageText(Diagnostic d) {
-    var message = d.getMessage();
-    if (message == null) {
-      return "";
-    }
-    return message.isLeft() ? message.getLeft() : message.getRight().getValue();
+  /** The codicon shown in front of a diagnostic of the given severity. */
+  private static String severityIcon(DiagnosticSeverity severity) {
+    return switch (severity) {
+      case Error -> "$(error)";
+      case Warning -> "$(warning)";
+      default -> "$(info)";
+    };
   }
 
   /** Returns true when {@code range} contains {@code cursor} (end is exclusive). */
   private static boolean containsCursor(Range range, Position cursor) {
-    if (range == null || cursor == null) return false;
+    if (range == null || cursor == null) {
+      return false;
+    }
     Position start = range.getStart();
     Position end = range.getEnd();
-    if (cursor.getLine() < start.getLine() || cursor.getLine() > end.getLine()) return false;
-    if (cursor.getLine() == start.getLine() && cursor.getCharacter() < start.getCharacter())
+    if (cursor.getLine() < start.getLine() || cursor.getLine() > end.getLine()) {
       return false;
-    if (cursor.getLine() == end.getLine() && cursor.getCharacter() >= end.getCharacter())
+    }
+    if (cursor.getLine() == start.getLine() && cursor.getCharacter() < start.getCharacter()) {
       return false;
-    return true;
+    }
+    return !(cursor.getLine() == end.getLine() && cursor.getCharacter() >= end.getCharacter());
   }
 
   // ---------------------------------------------------------------------------

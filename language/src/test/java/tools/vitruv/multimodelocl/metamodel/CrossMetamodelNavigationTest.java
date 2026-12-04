@@ -1,246 +1,178 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  * SPDX-License-Identifier: EPL-2.0
  ******************************************************************************/
+
 package tools.vitruv.multimodelocl.metamodel;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
-import org.junit.jupiter.api.BeforeAll;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
-import tools.vitruv.multimodelocl.pipeline.ConstraintResult;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
-import tools.vitruv.multimodelocl.pipeline.MultiModelOCLInterface;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import tools.vitruv.multimodelocl.TestModels;
+import tools.vitruv.multimodelocl.api.MultiModelOclEngine;
+import tools.vitruv.multimodelocl.result.ConstraintResult;
 
-/** Type Matrix: cross-metamodel navigation (allInstances + let + oclAsType) */
-public class CrossMetamodelNavigationTest {
+/** Type Matrix: cross-metamodel navigation (allInstances + let + oclAsType). */
+class CrossMetamodelNavigationTest {
   private static final Path BS_ECORE =
       Path.of("src/test/resources/test-metamodels/brakesystem.ecore");
   private static final Path CAD_ECORE = Path.of("src/test/resources/test-metamodels/cad.ecore");
   private static final Path BS_INST = Path.of("brakesystem.brakesystem");
   private static final Path CAD_INST = Path.of("brake_disc_and_caliper_plate.cad");
 
-  @BeforeAll
-  public static void setupPaths() {
-    MetamodelWrapper.TEST_MODELS_PATH = Path.of("src/test/resources/test-models");
+  private static ConstraintResult eval(String c) {
+    return MultiModelOclEngine.forFiles(
+            new Path[] {BS_ECORE, CAD_ECORE}, new Path[] {BS_INST, CAD_INST})
+        .withModelDirectory(TestModels.DIRECTORY)
+        .evaluate(c);
   }
 
-  private static ConstraintResult eval(String c) throws Exception {
-    return MultiModelOCLInterface.evaluateConstraint(
-        c, new Path[] {BS_ECORE, CAD_ECORE}, new Path[] {BS_INST, CAD_INST});
+  private static ConstraintResult evalCad(String c) {
+    return MultiModelOclEngine.forFiles(new Path[] {CAD_ECORE}, new Path[] {CAD_INST})
+        .withModelDirectory(TestModels.DIRECTORY)
+        .evaluate(c);
   }
 
-  private static ConstraintResult evalCad(String c) throws Exception {
-    return MultiModelOCLInterface.evaluateConstraint(
-        c, new Path[] {CAD_ECORE}, new Path[] {CAD_INST});
-  }
-
-  private static ConstraintResult evalBrake(String c) throws Exception {
-    return MultiModelOCLInterface.evaluateConstraint(
-        c, new Path[] {BS_ECORE}, new Path[] {BS_INST});
-  }
-
-  // ── allInstances() cross-metamodel: id-based join ────────────
-
-  @Test
-  public void testDiskIdJoinToNamespace() throws Exception {
-    String c =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  cad::Namespace.allInstances().select(ns | ns.id == self.id).notEmpty()";
-    ConstraintResult r = eval(c);
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied(), "Each BrakeDisk has a matching CAD Namespace");
-  }
-
-  @Test
-  public void testCaliperIdJoinToNamespace() throws Exception {
-    String c =
-        "context brakesystem::BrakeCaliper inv:\n"
-            + "  cad::Namespace.allInstances().select(ns | ns.id == self.id).notEmpty()";
-    ConstraintResult r = eval(c);
+  @ParameterizedTest
+  @MethodSource("crossMetamodelSatisfiedConstraints")
+  void testCrossMetamodelConstraintSatisfied(String constraint) {
+    ConstraintResult r = eval(constraint);
     assertTrue(r.isSuccess(), r.toDetailedErrorString());
     assertTrue(r.isSatisfied());
   }
 
-  @Test
-  public void testDiskIdJoinExactlyOne() throws Exception {
-    String c =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  cad::Namespace.allInstances().select(ns | ns.id == self.id).size() == 1";
-    ConstraintResult r = eval(c);
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
+  static Stream<String> crossMetamodelSatisfiedConstraints() {
+    return Stream.of(
+        // id-based joins
+        """
+        context brakesystem::BrakeDisk inv:
+          cad::Namespace.allInstances().select(ns | ns.id == self.id).notEmpty()\
+        """,
+        """
+        context brakesystem::BrakeCaliper inv:
+          cad::Namespace.allInstances().select(ns | ns.id == self.id).notEmpty()\
+        """,
+        """
+        context brakesystem::BrakeDisk inv:
+          cad::Namespace.allInstances().select(ns | ns.id == self.id).size() == 1\
+        """,
+        // let bindings
+        """
+        context brakesystem::BrakeDisk inv:
+          let cadDisk = cad::Namespace.allInstances().select(ns | ns.id == self.id) in
+          cadDisk.size() == 1\
+        """,
+        """
+        context brakesystem::BrakeDisk inv:
+          let cadDisk = cad::Namespace.allInstances().select(ns | ns.id == self.id) in
+          cadDisk.shapes.size() >= 0\
+        """,
+        """
+        context brakesystem::BrakeDisk inv:
+          let caliper = brakesystem::BrakeCaliper.allInstances().first() in
+          let cadCaliper = cad::Namespace.allInstances().select(ns | ns.id == caliper.id) in
+          cadCaliper.notEmpty()\
+        """,
+        // property navigation
+        """
+        context brakesystem::BrakeDisk inv:
+          cad::Namespace.allInstances().select(ns | ns.id == self.id)
+            .shapes.forAll(s | s.notEmpty())\
+        """,
+        """
+        context brakesystem::BrakeDisk inv:
+          let cadCaliper = cad::Namespace.allInstances()
+            .select(ns | ns.id == brakesystem::BrakeCaliper.allInstances().first().id) in
+          cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate)).size() == 4\
+        """,
+        """
+        context brakesystem::BrakeDisk inv:
+          let cadCaliper = cad::Namespace.allInstances()
+            .select(b | b.id == brakesystem::BrakeCaliper.allInstances().first().id) in
+          cadCaliper.parameters.select(p | p.oclIsKindOf(cad::Parameter)).size() == 5\
+        """,
+        // arithmetic + both instances
+        """
+        context brakesystem::BrakeDisk inv:
+          let radius = self.diameterInMM / 2 in
+          radius > 0\
+        """,
+        """
+        context brakesystem::BrakeDisk inv:
+          brakesystem::BrakeDisk.allInstances().size() > 0 and
+          cad::Namespace.allInstances().size() > 0\
+        """,
+        // full pipeline: satisfied case
+        """
+        context brakesystem::BrakeDisk inv:
+          let cadCaliper = cad::Namespace.allInstances()
+            .select(b | b.id == brakesystem::BrakeCaliper.allInstances().first().id) in
+          cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate))
+            .forAll(p | p.oclAsType(cad::Coordinate).x >= self.diameterInMM / 2)\
+        """);
   }
 
-  // ── let bindings with cross-metamodel values ─────────────────
-
   @Test
-  public void testLetCadNamespaceFromBrakeDisk() throws Exception {
+  void testFullPipelineCrossMetamodelFails() {
     String c =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  let cadDisk = cad::Namespace.allInstances().select(ns | ns.id == self.id) in\n"
-            + "  cadDisk.size() == 1";
-    ConstraintResult r = eval(c);
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testLetCadShapesFromBrakeDisk() throws Exception {
-    String c =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  let cadDisk = cad::Namespace.allInstances().select(ns | ns.id == self.id) in\n"
-            + "  cadDisk.shapes.size() >= 0";
-    ConstraintResult r = eval(c);
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testLetChainedCrossMetamodel() throws Exception {
-    String c =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  let caliper = brakesystem::BrakeCaliper.allInstances().first() in\n"
-            + "  let cadCaliper = cad::Namespace.allInstances().select(ns | ns.id == caliper.id)"
-            + " in\n"
-            + "  cadCaliper.notEmpty()";
-    ConstraintResult r = eval(c);
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  // ── Property navigation across metamodel boundary ────────────
-
-  @Test
-  public void testCrossMetamodelShapesAccess() throws Exception {
-    String c =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  cad::Namespace.allInstances().select(ns | ns.id == self.id)\n"
-            + "    .shapes.forAll(s | s != null)";
-    ConstraintResult r = eval(c);
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testCrossMetamodelParametersCount() throws Exception {
-    String c =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  let cadCaliper = cad::Namespace.allInstances()\n"
-            + "    .select(ns | ns.id == brakesystem::BrakeCaliper.allInstances().first().id) in\n"
-            + "  cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate)).size() == 4";
-    ConstraintResult r = eval(c);
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testCrossMetamodelAllParameterSubtypes() throws Exception {
-    String c =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  let cadCaliper = cad::Namespace.allInstances()\n"
-            + "    .select(b | b.id == brakesystem::BrakeCaliper.allInstances().first().id) in\n"
-            + "  cadCaliper.parameters.select(p | p.oclIsKindOf(cad::Parameter)).size() == 5";
-    ConstraintResult r = eval(c);
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied(), "5 total parameters (4 Coordinates + 1 NumericParameter)");
-  }
-
-  // ── Full pipeline: allInstances + oclIsTypeOf + oclAsType ─────
-
-  @Test
-  public void testFullPipelineCrossMetamodelFails() throws Exception {
-    String c =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  let cadCaliper = cad::Namespace.allInstances()\n"
-            + "    .select(b | b.id == brakesystem::BrakeCaliper.allInstances().first().id) in\n"
-            + "  cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate))\n"
-            + "    .forAll(p | p.oclAsType(cad::Coordinate).x <= self.diameterInMM / 2)";
+        """
+        context brakesystem::BrakeDisk inv:
+          let cadCaliper = cad::Namespace.allInstances()
+            .select(b | b.id == brakesystem::BrakeCaliper.allInstances().first().id) in
+          cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate))
+            .forAll(p | p.oclAsType(cad::Coordinate).x <= self.diameterInMM / 2)\
+        """;
     ConstraintResult r = eval(c);
     assertTrue(r.isSuccess(), r.toDetailedErrorString());
     assertFalse(r.isSatisfied(), "x=175 > radius=165 should fail");
   }
 
-  @Test
-  public void testFullPipelineCrossMetamodelSatisfied() throws Exception {
-    String c =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  let cadCaliper = cad::Namespace.allInstances()\n"
-            + "    .select(b | b.id == brakesystem::BrakeCaliper.allInstances().first().id) in\n"
-            + "  cadCaliper.parameters.select(p | p.oclIsTypeOf(cad::Coordinate))\n"
-            + "    .forAll(p | p.oclAsType(cad::Coordinate).x >= self.diameterInMM / 2)";
-    ConstraintResult r = eval(c);
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied(), "x=165 and x=175 both >= radius=165");
-  }
-
-  @Test
-  public void testCrossMetamodelArithmeticRadiusComputed() throws Exception {
-    String c =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  let radius = self.diameterInMM / 2 in\n"
-            + "  radius > 0";
-    ConstraintResult r = eval(c);
+  @ParameterizedTest
+  @MethodSource("cadSatisfiedConstraints")
+  void testCadConstraintSatisfied(String constraint) {
+    ConstraintResult r = evalCad(constraint);
     assertTrue(r.isSuccess(), r.toDetailedErrorString());
     assertTrue(r.isSatisfied());
   }
 
-  @Test
-  public void testCrossMetamodelBothInstancesNonEmpty() throws Exception {
-    String c =
-        "context brakesystem::BrakeDisk inv:\n"
-            + "  brakesystem::BrakeDisk.allInstances().size() > 0 and\n"
-            + "  cad::Namespace.allInstances().size() > 0";
-    ConstraintResult r = eval(c);
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  // ── Cross-metamodel shape non-intersection ────────────────────
-
-  @Test
-  public void testSphereNoIntersectWithSphere() throws Exception {
-    String c =
-        "context cad::Sphere inv noIntersectWithSphere:\n"
-            + "  let foreignShapes =\n"
-            + "    cad::Namespace.allInstances().reject(ns | ns.shapes.includes(self))\n"
-            + "      .collect(ns | ns.shapes).flatten()\n"
-            + "  in\n"
-            + "  foreignShapes.select(s | s.oclIsTypeOf(cad::Sphere))\n"
-            + "    .forAll(other |\n"
-            + "      let o = other.oclAsType(cad::Sphere) in\n"
-            + "      let dx = self.center.x - o.center.x in\n"
-            + "      let dy = self.center.y - o.center.y in\n"
-            + "      let dz = self.center.z - o.center.z in\n"
-            + "      let rSum = self.radius + o.radius in\n"
-            + "      dx*dx + dy*dy + dz*dz >= rSum * rSum\n"
-            + "    )";
-    ConstraintResult r = evalCad(c);
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
-  }
-
-  @Test
-  public void testSphereNoIntersectWithCylinder() throws Exception {
-    String c =
-        "context cad::Sphere inv noIntersectWithCylinder:\n"
-            + "  let foreignShapes =\n"
-            + "    cad::Namespace.allInstances().reject(ns | ns.shapes.includes(self))\n"
-            + "      .collect(ns | ns.shapes).flatten()\n"
-            + "  in\n"
-            + "  foreignShapes.select(s | s.oclIsTypeOf(cad::Cylinder))\n"
-            + "    .forAll(other |\n"
-            + "      let o = other.oclAsType(cad::Cylinder) in\n"
-            + "      let dx = self.center.x - o.bottomCenter.x in\n"
-            + "      let dy = self.center.y - o.bottomCenter.y in\n"
-            + "      let dz = self.center.z - o.bottomCenter.z in\n"
-            + "      let rSum = self.radius + o.radius in\n"
-            + "      dx*dx + dy*dy + dz*dz >= rSum * rSum\n"
-            + "    )";
-    ConstraintResult r = evalCad(c);
-    assertTrue(r.isSuccess(), r.toDetailedErrorString());
-    assertTrue(r.isSatisfied());
+  static Stream<String> cadSatisfiedConstraints() {
+    return Stream.of(
+        """
+        context cad::Sphere inv noIntersectWithSphere:
+          let foreignShapes =
+            cad::Namespace.allInstances().reject(ns | ns.shapes.includes(self))
+              .collect(ns | ns.shapes).flatten()
+          in
+          foreignShapes.select(s | s.oclIsTypeOf(cad::Sphere))
+            .forAll(other |
+              let o = other.oclAsType(cad::Sphere) in
+              let dx = self.center.x - o.center.x in
+              let dy = self.center.y - o.center.y in
+              let dz = self.center.z - o.center.z in
+              let rSum = self.radius + o.radius in
+              dx*dx + dy*dy + dz*dz >= rSum * rSum
+            )\
+        """,
+        """
+        context cad::Sphere inv noIntersectWithCylinder:
+          let foreignShapes =
+            cad::Namespace.allInstances().reject(ns | ns.shapes.includes(self))
+              .collect(ns | ns.shapes).flatten()
+          in
+          foreignShapes.select(s | s.oclIsTypeOf(cad::Cylinder))
+            .forAll(other |
+              let o = other.oclAsType(cad::Cylinder) in
+              let dx = self.center.x - o.bottomCenter.x in
+              let dy = self.center.y - o.bottomCenter.y in
+              let dz = self.center.z - o.bottomCenter.z in
+              let rSum = self.radius + o.radius in
+              dx*dx + dy*dy + dz*dz >= rSum * rSum
+            )\
+        """);
   }
 }

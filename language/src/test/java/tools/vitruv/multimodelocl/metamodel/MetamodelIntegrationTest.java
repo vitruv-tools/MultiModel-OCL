@@ -1,4 +1,4 @@
-/*******************************************************************************
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -10,27 +10,31 @@
  * Contributors:
  *    Max Oesterle - initial API and implementation
  *******************************************************************************/
+
 package tools.vitruv.multimodelocl.metamodel;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import org.eclipse.emf.ecore.EClass;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
+import tools.vitruv.multimodelocl.adapter.emf.MetamodelWrapper;
 
 /**
- * Integration test suite for metamodel loading and access in MultiModelOCLInterface.
+ * Integration test suite for metamodel loading and access in MultiModelOCL.
  *
  * <p>This test class validates the {@link MetamodelWrapper} component, which is responsible for
  * loading EMF Ecore metamodels and providing access to their metaclasses (EClasses) for use in OCL
- * constraint evaluation. The MetamodelWrapper serves as the bridge between MultiModelOCLInterface's
+ * constraint evaluation. The MetamodelWrapper serves as the bridge between MultiModelOCL's
  * constraint language and the underlying Eclipse Modeling Framework (EMF) metamodel infrastructure.
  *
  * <h2>Metamodel Integration Overview</h2>
  *
- * The MultiModelOCLInterface compiler integrates with EMF metamodels to enable:
+ * <p>The MultiModelOCL compiler integrates with EMF metamodels to enable:
  *
  * <ul>
  *   <li><b>Metaclass resolution:</b> Resolving qualified names like {@code
@@ -46,7 +50,7 @@ import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
  *
  * <h2>Test Metamodels</h2>
  *
- * This test suite uses two example metamodels located in {@code
+ * <p>This test suite uses two example metamodels located in {@code
  * src/test/resources/test-metamodels/}:
  *
  * <ul>
@@ -65,7 +69,7 @@ import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
  *
  * <h2>Qualified Name Resolution</h2>
  *
- * MultiModelOCLInterface uses qualified names to reference metaclasses from specific metamodels:
+ * <p>MultiModelOCL uses qualified names to reference metaclasses from specific metamodels:
  *
  * <pre>{@code
  * metamodel::ClassName
@@ -83,7 +87,7 @@ import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
  *
  * <h2>MetamodelWrapper Responsibilities</h2>
  *
- * The {@link MetamodelWrapper} provides:
+ * <p>The {@link MetamodelWrapper} provides:
  *
  * <ol>
  *   <li><b>Metamodel loading:</b> {@code loadMetamodel(Path)} loads Ecore files into memory
@@ -109,7 +113,7 @@ import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
  * @see org.eclipse.emf.ecore.EClass EMF metaclass representation
  * @see CrossMetamodelConstraintTest Tests using metamodel integration for constraints
  */
-public class MetamodelIntegrationTest {
+class MetamodelIntegrationTest {
 
   /**
    * The MetamodelWrapper instance under test.
@@ -125,7 +129,6 @@ public class MetamodelIntegrationTest {
    * <p>This method:
    *
    * <ol>
-   *   <li>Configures the path to test model instances ({@code src/test/resources/test-models/})
    *   <li>Creates a new {@link MetamodelWrapper} instance
    *   <li>Loads the spaceMission metamodel from {@code
    *       src/test/resources/test-metamodels/spaceMission.ecore}
@@ -133,18 +136,13 @@ public class MetamodelIntegrationTest {
    *       src/test/resources/test-metamodels/satelliteSystem.ecore}
    * </ol>
    *
-   * <p><b>Path configuration:</b> The {@code TEST_MODELS_PATH} static field is set to enable the
-   * wrapper to locate model instances when evaluating {@code allInstances()} operations.
-   *
    * <p><b>Metamodel loading:</b> Both metamodels are loaded before tests run, making their
    * metaclasses available for resolution.
    *
    * @throws Exception if metamodel loading fails (file not found, invalid Ecore format, etc.)
    */
   @BeforeEach
-  public void setup() throws Exception {
-    MetamodelWrapper.TEST_MODELS_PATH = Path.of("src/test/resources/test-models");
-
+  void setup() throws java.io.IOException {
     specification = new MetamodelWrapper();
     specification.loadMetamodel(Path.of("src/test/resources/test-metamodels/spaceMission.ecore"));
     specification.loadMetamodel(
@@ -173,7 +171,7 @@ public class MetamodelIntegrationTest {
    * </ul>
    */
   @Test
-  public void testResolveSpacecraftClass() {
+  void testResolveSpacecraftClass() {
     EClass spacecraft = specification.resolveEClass("spaceMission", "Spacecraft");
     assertNotNull(spacecraft, "Should resolve spaceMission::Spacecraft");
     assertEquals("Spacecraft", spacecraft.getName());
@@ -194,7 +192,7 @@ public class MetamodelIntegrationTest {
    * <p><b>Validates:</b> Resolution works for multiple loaded metamodels.
    */
   @Test
-  public void testResolveSatelliteClass() {
+  void testResolveSatelliteClass() {
     EClass satellite = specification.resolveEClass("satelliteSystem", "Satellite");
     assertNotNull(satellite, "Should resolve satelliteSystem::Satellite");
     assertEquals("Satellite", satellite.getName());
@@ -226,7 +224,7 @@ public class MetamodelIntegrationTest {
    * </ul>
    */
   @Test
-  public void testResolvePayloadClass() {
+  void testResolvePayloadClass() {
     EClass payload = specification.resolveEClass("spaceMission", "Payload");
     assertNotNull(payload, "Should resolve spacemission::Payload");
     assertEquals("Payload", payload.getName());
@@ -249,7 +247,7 @@ public class MetamodelIntegrationTest {
    * <p><b>Validates:</b> Graceful failure for invalid class names.
    */
   @Test
-  public void testResolveUnknownClass() {
+  void testResolveUnknownClass() {
     EClass unknown = specification.resolveEClass("spacemission", "UnknownClass");
     assertNull(unknown, "Should return null for unknown class");
   }
@@ -267,7 +265,7 @@ public class MetamodelIntegrationTest {
    * <p><b>Validates:</b> Graceful failure for invalid metamodel names.
    */
   @Test
-  public void testResolveUnknownMetamodel() {
+  void testResolveUnknownMetamodel() {
     EClass unknown = specification.resolveEClass("unknownmodel", "Spacecraft");
     assertNull(unknown, "Should return null for unknown metamodel");
   }
@@ -298,7 +296,7 @@ public class MetamodelIntegrationTest {
    * </ul>
    */
   @Test
-  public void testAvailableMetamodels() {
+  void testAvailableMetamodels() {
     var metamodels = specification.getAvailableMetamodels();
     assertTrue(metamodels.contains("spaceMission"), "Should contain spacemission");
     assertTrue(metamodels.contains("satelliteSystem"), "Should contain satellite");

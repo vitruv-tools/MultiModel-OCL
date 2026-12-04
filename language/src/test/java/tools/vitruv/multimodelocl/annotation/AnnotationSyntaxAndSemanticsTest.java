@@ -1,4 +1,4 @@
-/*
+/* ******************************************************************************
  * Copyright (c) 2026 Max Oesterle
  *
  * This program and the accompanying materials are made available under the
@@ -9,7 +9,7 @@
  *
  * Contributors:
  *    Max Oesterle - initial API and implementation
- */
+ *******************************************************************************/
 
 package tools.vitruv.multimodelocl.annotation;
 
@@ -24,21 +24,21 @@ import java.util.List;
 import java.util.stream.Stream;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
-import org.junit.jupiter.api.BeforeAll;
+import org.eclipse.emf.ecore.EPackage;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import tools.vitruv.multimodelocl.OCLLexer;
-import tools.vitruv.multimodelocl.OCLParser;
+import tools.vitruv.multimodelocl.MultiModelOCLLexer;
+import tools.vitruv.multimodelocl.MultiModelOCLParser;
+import tools.vitruv.multimodelocl.TestModels;
+import tools.vitruv.multimodelocl.api.MultiModelOclEngine;
+import tools.vitruv.multimodelocl.compiler.MultiModelOCLCompiler;
 import tools.vitruv.multimodelocl.evaluator.EvaluationVisitor;
-import tools.vitruv.multimodelocl.pipeline.ConstraintResult;
-import tools.vitruv.multimodelocl.pipeline.MetamodelWrapper;
-import tools.vitruv.multimodelocl.pipeline.MultiModelOCLInterface;
-import tools.vitruv.multimodelocl.pipeline.OCLCompiler;
-import tools.vitruv.multimodelocl.pipeline.SmartLoader;
+import tools.vitruv.multimodelocl.result.ConstraintResult;
 
 /**
  * Comprehensive test suite for {@code @severity} and {@code @message} constraint annotations.
@@ -67,9 +67,12 @@ class AnnotationSyntaxAndSemanticsTest {
   private static final Path ECORE = Path.of("src/test/resources/test-metamodels/brakesystem.ecore");
   private static final Path XMI = Path.of("brakesystem.brakesystem");
 
-  @BeforeAll
-  static void setupPaths() {
-    MetamodelWrapper.TEST_MODELS_PATH = Path.of("src/test/resources/test-models");
+  @AfterAll
+  static void cleanupRegistry() {
+    EPackage.Registry.INSTANCE.remove("http://vitruv.tools/brakesystem/model");
+    EPackage.Registry.INSTANCE.remove(
+        "http://vitruv.tools/metamodels/dsls/reactions/runtime/correspondence/1.0");
+    EPackage.Registry.INSTANCE.remove("http://vitruv.tools/metamodels/change/correspondence/1.0");
   }
 
   // ---------------------------------------------------------------------------
@@ -78,17 +81,18 @@ class AnnotationSyntaxAndSemanticsTest {
 
   /** Runs the full three-pass pipeline and returns a {@link ConstraintResult}. */
   private static ConstraintResult eval(String constraint) {
-    return MultiModelOCLInterface.evaluateConstraint(
-        constraint, new Path[] {ECORE}, new Path[] {XMI});
+    return MultiModelOclEngine.forFiles(new Path[] {ECORE}, new Path[] {XMI})
+        .withModelDirectory(TestModels.DIRECTORY)
+        .evaluate(constraint);
   }
 
   /**
    * Parses the given source with ANTLR and returns the parser so callers can check syntax errors.
    * No semantic analysis is performed.
    */
-  private static OCLParser parse(String source) {
-    OCLLexer lexer = new OCLLexer(CharStreams.fromString(source));
-    OCLParser parser = new OCLParser(new CommonTokenStream(lexer));
+  private static MultiModelOCLParser parse(String source) {
+    MultiModelOCLLexer lexer = new MultiModelOCLLexer(CharStreams.fromString(source));
+    MultiModelOCLParser parser = new MultiModelOCLParser(new CommonTokenStream(lexer));
     parser.removeErrorListeners(); // suppress console noise in tests
     parser.contextDeclCS();
     return parser;
@@ -315,7 +319,7 @@ class AnnotationSyntaxAndSemanticsTest {
     @DisplayName("@severity with an integer value causes a syntax error")
     void integerValue() {
       // "42" is an INT token, not an ID — the grammar expects ID after @severity
-      OCLParser p =
+      MultiModelOCLParser p =
           parse("context brakesystem::BrakeDisk inv:\n    @severity 42\n    self.diameterInMM > 0");
       assertTrue(
           p.getNumberOfSyntaxErrors() > 0,
@@ -326,7 +330,7 @@ class AnnotationSyntaxAndSemanticsTest {
     @DisplayName("@severity with a quoted string causes a syntax error")
     void quotedStringValue() {
       // "\"CRITICAL\"" is a STRING token, not an ID
-      OCLParser p =
+      MultiModelOCLParser p =
           parse("context brakesystem::BrakeDisk inv:\n    @severity \"CRITICAL\"\n    self.x > 0");
       assertTrue(
           p.getNumberOfSyntaxErrors() > 0,
@@ -344,7 +348,8 @@ class AnnotationSyntaxAndSemanticsTest {
               """
               context brakesystem::BrakeDisk inv:
                   @Severity CRITICAL
-                  self.diameterInMM > 0""");
+                  self.diameterInMM > 0\
+              """);
       assertFalse(r.isSuccess(), "@Severity (capital S) should not compile successfully");
     }
 
@@ -356,7 +361,8 @@ class AnnotationSyntaxAndSemanticsTest {
               """
               context brakesystem::BrakeDisk inv:
                   @SEVERITY CRITICAL
-                  self.diameterInMM > 0""");
+                  self.diameterInMM > 0\
+              """);
       assertFalse(r.isSuccess(), "@SEVERITY (all caps) should not compile successfully");
     }
 
@@ -376,7 +382,8 @@ class AnnotationSyntaxAndSemanticsTest {
               """
               context brakesystem::BrakeDisk inv:
                   @MESSAGE "text"
-                  self.diameterInMM > 0""");
+                  self.diameterInMM > 0\
+              """);
       assertFalse(r.isSuccess(), "@MESSAGE (uppercase) should not compile successfully");
     }
 
@@ -410,27 +417,33 @@ class AnnotationSyntaxAndSemanticsTest {
           """
           context brakesystem::BrakeDisk inv:
               @message "Brake disk violates the constraint"
-              self.diameterInMM > 0""",
+              self.diameterInMM > 0\
+          """,
           """
           context brakesystem::BrakeDisk inv:
               @message "Object {self} violates the constraint"
-              self.diameterInMM > 0""",
+              self.diameterInMM > 0\
+          """,
           """
           context brakesystem::BrakeDisk inv:
               @message "Brake disk {self.name} has an invalid diameter"
-              self.diameterInMM > 0""",
+              self.diameterInMM > 0\
+          """,
           """
           context brakesystem::BrakeDisk inv:
               @message "Disk {self.name} (id={self.id}) has diameter {self.diameterInMM}"
-              self.diameterInMM > 0""",
+              self.diameterInMM > 0\
+          """,
           """
           context brakesystem::BrakeDisk inv:
               @message "Error: radius must be > 0 (check your model!)"
-              self.diameterInMM > 0""",
+              self.diameterInMM > 0\
+          """,
           """
           context brakesystem::BrakeDisk inv:
               @message ""
-              self.diameterInMM > 0""");
+              self.diameterInMM > 0\
+          """);
     }
   }
 
@@ -456,17 +469,20 @@ class AnnotationSyntaxAndSemanticsTest {
           context brakesystem::BrakeDisk inv:
               @severity CRITICAL
               @message "Brake disk {self.name} failed"
-              self.diameterInMM > 0""",
+              self.diameterInMM > 0\
+          """,
           """
           context brakesystem::BrakeDisk inv:
               @message "Brake disk {self.name} failed"
               @severity CRITICAL
-              self.diameterInMM > 0""",
+              self.diameterInMM > 0\
+          """,
           """
           context brakesystem::BrakeDisk inv BD_HasDiameter:
               @severity WARNING
               @message "Disk {self.name} has zero diameter"
-              self.diameterInMM > 0""",
+              self.diameterInMM > 0\
+          """,
           """
           context brakesystem::BrakeDisk inv BD_1:
               @severity CRITICAL
@@ -475,15 +491,18 @@ class AnnotationSyntaxAndSemanticsTest {
           context brakesystem::BrakeDisk inv BD_2:
               @severity INFO
               @message "Disk {self.name}: diameter should exceed 100 mm"
-              self.diameterInMM > 100""",
+              self.diameterInMM > 100\
+          """,
           """
           context brakesystem::BrakeDisk inv:
               @severity MAJOR
-              self.diameterInMM > 0""",
+              self.diameterInMM > 0\
+          """,
           """
           context brakesystem::BrakeDisk inv:
               @message "Diameter must be positive"
-              self.diameterInMM > 0""",
+              self.diameterInMM > 0\
+          """,
           "context brakesystem::BrakeDisk inv:\n    self.diameterInMM > 0");
     }
 
@@ -493,10 +512,11 @@ class AnnotationSyntaxAndSemanticsTest {
       ConstraintResult r =
           eval(
               """
-          context brakesystem::BrakeDisk inv:
-              @severity IMPORTANT
-              @message "Disk {self.name} is invalid"
-              self.diameterInMM > 0""");
+              context brakesystem::BrakeDisk inv:
+                  @severity IMPORTANT
+                  @message "Disk {self.name} is invalid"
+                  self.diameterInMM > 0\
+              """);
       assertFalse(
           r.isSuccess(),
           "A constraint with invalid @severity should fail even when @message is valid");
@@ -518,9 +538,10 @@ class AnnotationSyntaxAndSemanticsTest {
      */
     private List<EvaluationVisitor.ViolationRecord> getRecords(String constraint) {
       var loadResult =
-          SmartLoader.loadForConstraint(constraint, new Path[] {ECORE}, new Path[] {XMI});
+          tools.vitruv.multimodelocl.adapter.emf.SmartLoader.loadForConstraint(
+              constraint, new Path[] {ECORE}, new Path[] {XMI}, TestModels.DIRECTORY);
       assertFalse(loadResult.hasErrors(), "Load must succeed");
-      var compiler = new OCLCompiler(loadResult.wrapper, null);
+      var compiler = new MultiModelOCLCompiler(loadResult.wrapper, null);
       compiler.compile(constraint);
       var ev = compiler.getLastEvaluator();
       assertNotNull(ev, "Evaluator must exist after compile");
@@ -584,9 +605,10 @@ class AnnotationSyntaxAndSemanticsTest {
       List<EvaluationVisitor.ViolationRecord> records =
           getRecords(
               """
-          context brakesystem::BrakeDisk inv:
-              @message "Diameter constraint violated"
-              0 > 0""");
+              context brakesystem::BrakeDisk inv:
+                  @message "Diameter constraint violated"
+                  0 > 0\
+              """);
       assertFalse(records.isEmpty());
       records.forEach(
           r ->
@@ -602,9 +624,10 @@ class AnnotationSyntaxAndSemanticsTest {
       List<EvaluationVisitor.ViolationRecord> records =
           getRecords(
               """
-          context brakesystem::BrakeDisk inv:
-              @message "Disk {self.name} is invalid"
-              0 > 0""");
+              context brakesystem::BrakeDisk inv:
+                  @message "Disk {self.name} is invalid"
+                  0 > 0\
+              """);
       assertFalse(records.isEmpty());
       records.forEach(
           r -> {
@@ -624,10 +647,11 @@ class AnnotationSyntaxAndSemanticsTest {
       List<EvaluationVisitor.ViolationRecord> records =
           getRecords(
               """
-          context brakesystem::BrakeDisk inv:
-              @severity INFO
-              @message "Informational: disk {self.name} failed"
-              0 > 0""");
+              context brakesystem::BrakeDisk inv:
+                  @severity INFO
+                  @message "Informational: disk {self.name} failed"
+                  0 > 0\
+              """);
       assertFalse(records.isEmpty());
       records.forEach(
           r -> {
@@ -650,9 +674,10 @@ class AnnotationSyntaxAndSemanticsTest {
       ConstraintResult result =
           eval(
               """
-          context brakesystem::BrakeDisk inv:
-              @severity MAJOR
-              0 > 0""");
+              context brakesystem::BrakeDisk inv:
+                  @severity MAJOR
+                  0 > 0\
+              """);
       assertTrue(result.isSuccess(), "Compilation must succeed");
       assertFalse(result.isSatisfied());
       assertTrue(
@@ -679,9 +704,10 @@ class AnnotationSyntaxAndSemanticsTest {
       ConstraintResult result =
           eval(
               """
-          context brakesystem::BrakeDisk inv:
-              @message "Custom: disk {self.name} failed"
-              0 > 0""");
+              context brakesystem::BrakeDisk inv:
+                  @message "Custom: disk {self.name} failed"
+                  0 > 0\
+              """);
       assertTrue(result.isSuccess());
       assertFalse(result.isSatisfied());
       assertTrue(
@@ -699,10 +725,11 @@ class AnnotationSyntaxAndSemanticsTest {
       ConstraintResult result =
           eval(
               """
-          context brakesystem::BrakeDisk inv:
-              @severity CRITICAL
-              @message "Disk failed"
-              0 > 0""");
+              context brakesystem::BrakeDisk inv:
+                  @severity CRITICAL
+                  @message "Disk failed"
+                  0 > 0\
+              """);
       assertTrue(result.isSuccess());
       assertFalse(result.isSatisfied());
       assertTrue(
