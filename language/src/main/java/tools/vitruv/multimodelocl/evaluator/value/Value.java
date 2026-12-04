@@ -13,6 +13,8 @@
 
 package tools.vitruv.multimodelocl.evaluator.value;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -36,6 +38,19 @@ import tools.vitruv.multimodelocl.types.Type;
  * (OrderedSet): Unique, ordered
  */
 public class Value implements Comparable<Value> {
+
+  private static final VarHandle NORMALIZED;
+  private static final VarHandle INCLUDES_INDEX;
+
+  static {
+    try {
+      MethodHandles.Lookup lookup = MethodHandles.lookup();
+      NORMALIZED = lookup.findVarHandle(Value.class, "normalized", Value.class);
+      INCLUDES_INDEX = lookup.findVarHandle(Value.class, "includesIndex", HashedBuffer.class);
+    } catch (ReflectiveOperationException e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
 
   /**
    * The actual value - in OCL, this is ALWAYS List&lt;OCLElement&gt;.
@@ -89,15 +104,17 @@ public class Value implements Comparable<Value> {
 
   /**
    * Cached {@link #normalize()} result of an unordered value; sorting nested collections compares
-   * (and thus normalizes) the same values many times. Volatile: values may be shared by threads.
+   * (and thus normalizes) the same values many times. Values may be shared by threads, so it is
+   * only accessed through {@link #NORMALIZED} with release/acquire semantics.
    */
-  private volatile Value normalized;
+  private Value normalized;
 
   /**
    * Semantic index for repeated {@link #includes} calls, built on the second call; read-only once
-   * published. Volatile: values may be shared by threads.
+   * published. Values may be shared by threads, so it is only accessed through {@link
+   * #INCLUDES_INDEX} with release/acquire semantics.
    */
-  private volatile HashedBuffer includesIndex;
+  private HashedBuffer includesIndex;
 
   /** Number of {@link #includes} calls so far (a heuristic, so races are harmless). */
   private int includesCalls;
@@ -433,7 +450,7 @@ public class Value implements Comparable<Value> {
 
   /** Checks if this collection includes an element. Lazy: stops at the first match. */
   public boolean includes(OCLElement elem) {
-    HashedBuffer index = includesIndex;
+    HashedBuffer index = (HashedBuffer) INCLUDES_INDEX.getAcquire(this);
     if (index != null) {
       return index.contains(elem);
     }
@@ -442,7 +459,7 @@ public class Value implements Comparable<Value> {
       // per element), so index it once instead of scanning it on every call. A value that is not
       // fully computed yet keeps its lazy scan, which stops at the first match.
       index = LazyOperations.semanticIndex(elements.iterator());
-      includesIndex = index;
+      INCLUDES_INDEX.setRelease(this, index);
       return index.contains(elem);
     }
     Iterator<OCLElement> it = elementIterator();
@@ -679,12 +696,12 @@ public class Value implements Comparable<Value> {
       return this; // Already canonical
     }
 
-    Value cached = normalized;
+    Value cached = (Value) NORMALIZED.getAcquire(this);
     if (cached == null) {
       List<OCLElement> sorted = new ArrayList<>(getElements());
       sorted.sort(OCLElement::compare);
       cached = new Value(sorted, runtimeType);
-      normalized = cached;
+      NORMALIZED.setRelease(this, cached);
     }
     return cached;
   }

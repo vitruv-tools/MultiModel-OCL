@@ -11,6 +11,7 @@
 package tools.vitruv.multimodelocl.lsp;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.after;
@@ -24,6 +25,7 @@ import static org.mockito.Mockito.when;
 import com.google.gson.JsonPrimitive;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import org.eclipse.lsp4j.CodeAction;
 import org.eclipse.lsp4j.CodeActionContext;
@@ -152,13 +154,10 @@ class OCLTextDocumentServiceRequestsTest {
     service.setClient(null);
     open(VALID);
 
-    long deadline = System.currentTimeMillis() + WAIT_MS;
-    while (service.hover(new HoverParams(doc(), at(VALID, "self"))).get() == null
-        && System.currentTimeMillis() < deadline) {
-      Thread.sleep(20);
-    }
+    await()
+        .atMost(Duration.ofMillis(WAIT_MS))
+        .until(() -> service.hover(new HoverParams(doc(), at(VALID, "self"))).get() != null);
 
-    assertThat(service.hover(new HoverParams(doc(), at(VALID, "self"))).get()).isNotNull();
     service.didClose(new DidCloseTextDocumentParams(doc()));
     verify(client, never()).publishDiagnostics(any());
   }

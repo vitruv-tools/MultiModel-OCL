@@ -573,14 +573,14 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   @Override
   public Value visitIfExpCS(MultiModelOCLParser.IfExpCSContext ctx) {
     // OCL♯ (Fig. 4): a condition that is no single Boolean ("no value") makes the result []
-    Boolean condition = singleBool(visit(ctx.condition));
-    if (condition == null) {
+    LogicalOperand condition = LogicalOperand.of(visit(ctx.condition));
+    if (condition == LogicalOperand.NO_VALUE) {
       Type type = nodeTypes.get(ctx);
       return Value.empty(type != null ? type : Type.ANY);
     }
 
     // Short-circuit: only evaluate the selected branch
-    return condition ? visit(ctx.thenBranch) : visit(ctx.elseBranch);
+    return condition == LogicalOperand.TRUE ? visit(ctx.thenBranch) : visit(ctx.elseBranch);
   }
 
   /**
@@ -1292,11 +1292,11 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   @Override
   public Value visitLogicalAnd(MultiModelOCLParser.LogicalAndContext ctx) {
     Value leftValue = visit(ctx.left);
-    Boolean left = singleBool(leftValue);
-    if (Boolean.FALSE.equals(left) && canSkipDecidedOperand(ctx.right)) {
+    LogicalOperand left = LogicalOperand.of(leftValue);
+    if (left == LogicalOperand.FALSE && canSkipDecidedOperand(ctx.right)) {
       return Value.boolValue(false);
     }
-    if (left == null && errorFreeAnalysis.cannotReportErrors(ctx.right)) {
+    if (left == LogicalOperand.NO_VALUE && errorFreeAnalysis.cannotReportErrors(ctx.right)) {
       return noValue(ctx);
     }
     return combineLogical(ctx, left, visit(ctx.right), (l, r) -> l && r);
@@ -1315,11 +1315,11 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   @Override
   public Value visitLogicalOr(MultiModelOCLParser.LogicalOrContext ctx) {
     Value leftValue = visit(ctx.left);
-    Boolean left = singleBool(leftValue);
-    if (Boolean.TRUE.equals(left) && canSkipDecidedOperand(ctx.right)) {
+    LogicalOperand left = LogicalOperand.of(leftValue);
+    if (left == LogicalOperand.TRUE && canSkipDecidedOperand(ctx.right)) {
       return Value.boolValue(true);
     }
-    if (left == null && errorFreeAnalysis.cannotReportErrors(ctx.right)) {
+    if (left == LogicalOperand.NO_VALUE && errorFreeAnalysis.cannotReportErrors(ctx.right)) {
       return noValue(ctx);
     }
     return combineLogical(ctx, left, visit(ctx.right), (l, r) -> l || r);
@@ -1336,8 +1336,8 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    */
   @Override
   public Value visitLogicalXor(MultiModelOCLParser.LogicalXorContext ctx) {
-    Boolean left = singleBool(visit(ctx.left));
-    if (left == null && errorFreeAnalysis.cannotReportErrors(ctx.right)) {
+    LogicalOperand left = LogicalOperand.of(visit(ctx.left));
+    if (left == LogicalOperand.NO_VALUE && errorFreeAnalysis.cannotReportErrors(ctx.right)) {
       return noValue(ctx);
     }
     return combineLogical(ctx, left, visit(ctx.right), (l, r) -> l ^ r);
@@ -1358,12 +1358,23 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
     return skip;
   }
 
-  /** The single Boolean of {@code value}, or {@code null} if it is not exactly one Boolean. */
-  private static Boolean singleBool(Value value) {
-    if (value == null || value.size() != 1) {
-      return null;
+  /** A logical operand in OCL♯: a single Boolean, or no value ({@code []}). */
+  private enum LogicalOperand {
+    TRUE,
+    FALSE,
+    NO_VALUE;
+
+    /** The operand {@code value} stands for: its single Boolean, or no value otherwise. */
+    static LogicalOperand of(Value value) {
+      if (value == null || value.size() != 1) {
+        return NO_VALUE;
+      }
+      Boolean bool = value.getElements().get(0).tryGetBool();
+      if (bool == null) {
+        return NO_VALUE;
+      }
+      return bool ? TRUE : FALSE;
     }
-    return value.getElements().get(0).tryGetBool();
   }
 
   /** "No value" ({@code []}) with the static type of {@code ctx}. */
@@ -1378,14 +1389,15 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
    */
   private Value combineLogical(
       ParserRuleContext ctx,
-      Boolean left,
+      LogicalOperand left,
       Value rightValue,
       java.util.function.BiPredicate<Boolean, Boolean> logicalFn) {
-    Boolean right = singleBool(rightValue);
-    if (left == null || right == null) {
+    LogicalOperand right = LogicalOperand.of(rightValue);
+    if (left == LogicalOperand.NO_VALUE || right == LogicalOperand.NO_VALUE) {
       return noValue(ctx);
     }
-    return Value.boolValue(logicalFn.test(left, right));
+    return Value.boolValue(
+        logicalFn.test(left == LogicalOperand.TRUE, right == LogicalOperand.TRUE));
   }
 
   /**
@@ -1408,11 +1420,11 @@ public class EvaluationVisitor extends AbstractPhaseVisitor<Value> {
   @Override
   public Value visitImplication(MultiModelOCLParser.ImplicationContext ctx) {
     Value leftValue = visit(ctx.left);
-    Boolean left = singleBool(leftValue);
-    if (Boolean.FALSE.equals(left) && canSkipDecidedOperand(ctx.right)) {
+    LogicalOperand left = LogicalOperand.of(leftValue);
+    if (left == LogicalOperand.FALSE && canSkipDecidedOperand(ctx.right)) {
       return Value.boolValue(true);
     }
-    if (left == null && errorFreeAnalysis.cannotReportErrors(ctx.right)) {
+    if (left == LogicalOperand.NO_VALUE && errorFreeAnalysis.cannotReportErrors(ctx.right)) {
       return noValue(ctx);
     }
     return combineLogical(ctx, left, visit(ctx.right), (l, r) -> !l || r);

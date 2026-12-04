@@ -13,12 +13,14 @@
 
 package tools.vitruv.multimodelocl.adapter.emf;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.emf.ecore.EObject;
 import org.junit.jupiter.api.Test;
@@ -72,12 +74,9 @@ class MetamodelWrapperProxyLoadingTest {
       Thread.State whileLocked;
       synchronized (wrapper) {
         evaluation.start();
-        long deadline = System.currentTimeMillis() + 2_000;
-        while (evaluation.getState() != Thread.State.BLOCKED
-            && evaluation.isAlive()
-            && System.currentTimeMillis() < deadline) {
-          Thread.sleep(10);
-        }
+        await()
+            .atMost(Duration.ofSeconds(2))
+            .until(() -> evaluation.getState() == Thread.State.BLOCKED || !evaluation.isAlive());
         whileLocked = evaluation.getState();
       }
       evaluation.join(5_000);

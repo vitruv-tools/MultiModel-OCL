@@ -21,7 +21,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
@@ -83,24 +85,35 @@ class ConstraintListEvaluatorTest {
   void evaluate_preservesInputOrderRegardlessOfCompletionOrder() {
     int n = 12;
     List<String> constraints = IntStream.range(0, n).mapToObj(i -> "c" + i).toList();
+    List<CountDownLatch> finished =
+        IntStream.range(0, n).mapToObj(i -> new CountDownLatch(1)).toList();
 
     List<ConstraintResult> results =
         ConstraintListEvaluator.evaluate(
             constraints,
             c -> {
               int index = Integer.parseInt(c.substring(1));
-              try {
-                // index 0 sleeps longest, index n-1 sleeps ~0 -> completion order is reversed
-                Thread.sleep((long) (n - index) * 15);
-              } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+              // each task waits for the next one to finish -> completion order is reversed
+              if (index + 1 < n) {
+                awaitLatch(finished.get(index + 1));
               }
-              return resultFor(c);
+              ConstraintResult result = resultFor(c);
+              finished.get(index).countDown();
+              return result;
             },
             n);
 
     List<String> resultOrder = results.stream().map(ConstraintResult::getConstraint).toList();
     assertEquals(constraints, resultOrder, "Results must be returned in submission order");
+  }
+
+  private static void awaitLatch(CountDownLatch latch) {
+    try {
+      assertTrue(latch.await(10, TimeUnit.SECONDS), "the next task never finished");
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
   }
 
   /**

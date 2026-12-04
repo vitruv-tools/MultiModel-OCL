@@ -305,9 +305,9 @@ public class OCLTextDocumentService implements TextDocumentService {
     try {
       DocumentAnalysis analysis = withMetamodelLock(() -> analyzer.analyze(text));
       synchronized (lifecycleLock) {
-        // Identity check on purpose: `text` is the exact instance stored by didOpen/didChange.
-        // A closed document or a newer edit makes this result stale, so it is dropped.
-        if (documents.get(uri) != text) {
+        // A closed document or an edit since makes this result stale, so it is dropped. An
+        // edit that restores the analysed text leaves the result valid.
+        if (!text.equals(documents.get(uri))) {
           return;
         }
         analyses.put(uri, analysis);
@@ -335,8 +335,7 @@ public class OCLTextDocumentService implements TextDocumentService {
    */
   private void publishAnalysisFailure(String uri, String text, String message) {
     synchronized (lifecycleLock) {
-      // identity on purpose: the exact text instance of the analysis must still be current
-      if (documents.get(uri) != text) {
+      if (!text.equals(documents.get(uri))) {
         return;
       }
       analyses.remove(uri);
