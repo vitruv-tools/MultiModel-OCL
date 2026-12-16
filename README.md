@@ -28,7 +28,7 @@ constraint language"](https://link.springer.com/article/10.1007/s10270-025-01286
 
 ### Installation
 
-**Prerequisites:** Java 21 or higher, VS Code (for the extension).
+**Prerequisites:** Java 25 or higher, VS Code (for the extension).
 
 1. Download the latest release from [Releases](https://github.com/vitruv-tools/MultiModel-OCL/releases).
 2. In VS Code, open the **Extensions** view (`Ctrl+Shift+X`), click `···` → **Install from VSIX...**
@@ -371,7 +371,7 @@ Leave them empty to use the bundled JARs. They are read only from the user setti
 
 ### Prerequisites
 
-- Java 21+
+- Java 25+
 - Maven 3.9+ (or the included wrapper `./mvnw`)
 - Node.js 20+ and npm (for the extension)
 
