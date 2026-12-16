@@ -18,11 +18,6 @@
     <description>Parser, type checker and evaluator for OCL constraints across multiple EMF metamodels</description>
 
     <properties>
-        <!-- maven.compiler.source/target are overridden by the inherited maven.compiler.release=21
-             of tools.vitruv:parent; the code uses Java 21 features (record deconstruction and switch
-             pattern matching), so consumers must run on JDK 21+. -->
-        <maven.compiler.source>17</maven.compiler.source>
-        <maven.compiler.target>17</maven.compiler.target>
         <!-- Tests tagged "slow" are skipped by default; the profile all-tests runs them too. -->
         <excludedTestGroups>slow</excludedTestGroups>
     </properties>
